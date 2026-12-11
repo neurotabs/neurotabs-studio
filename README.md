@@ -74,7 +74,7 @@ Each connector is off until you accept its terms and switch it on. Check each mo
 
 ### Windows installer
 
-Download `NeuroTabs-Studio-Setup-<version>.exe` from the Releases page and run it. The installer is **not code-signed** yet, so Windows SmartScreen may show "Windows protected your PC": choose **More info → Run anyway**.
+Download `NeuroTabs-Studio-Setup-<version>.exe` from the [Releases page](https://github.com/neurotabs/neurotabs-studio/releases) and run it. The installer is **not code-signed** yet, so Windows SmartScreen may show "Windows protected your PC": choose **More info → Run anyway**.
 
 You also need **Python 3.9 or newer** ([python.org](https://www.python.org/downloads/)). On first launch the app checks Python and offers to install the analysis packages (pandas, NumPy, Matplotlib, SciPy, scikit-learn; optional openpyxl and PyArrow).
 
@@ -85,7 +85,7 @@ For the AI, either run a local model (for example [Ollama](https://ollama.com/))
 Requirements: Node.js 20+, Python 3.9+.
 
 ```powershell
-git clone <this repository>
+git clone https://github.com/neurotabs/neurotabs-studio.git
 cd neurotabs-studio
 npm install
 npm run dev       # development, with hot reload
