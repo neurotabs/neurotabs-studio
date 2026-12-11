@@ -1,0 +1,239 @@
+// Types shared by the main process, preload and renderer.
+
+export type Locality = 'local' | 'cloud'
+export type ProviderType = 'openai-compatible' | 'claude-code'
+
+/** A configured LLM provider. API keys are never stored here (see keystore). */
+export interface ProviderConfig {
+  id: string
+  name: string
+  type: ProviderType
+  /** openai-compatible: base URL ending in /v1. claude-code: the command (default "claude"). */
+  baseUrl?: string
+  command?: string
+  model?: string
+  locality: Locality
+  hasKey?: boolean
+  lastTest?: ProviderTestResult
+}
+
+export interface ProviderTestResult {
+  ok: boolean
+  at: string
+  latencyMs?: number
+  message: string
+}
+
+/** Something found on this machine by the detector. Nothing is sent anywhere until the user adds it. */
+export interface DetectedProvider {
+  kind: 'command' | 'server' | 'folder' | 'env'
+  label: string
+  detail: string
+  locality: Locality
+  /** If set, the user can add it as a provider in one click. */
+  suggestion?: Omit<ProviderConfig, 'id'>
+  models?: string[]
+}
+
+export type PrivacyMode = 'strict' | 'standard'
+export type ThemePref = 'system' | 'light' | 'dark'
+
+export interface Settings {
+  pythonPath: string
+  privacyMode: PrivacyMode
+  activeProviderId?: string
+  providers: ProviderConfig[]
+  maxAgentSteps: number
+  theme: ThemePref
+  connectors?: ConnectorsConfig
+}
+
+// ---------- Kernel ----------
+
+export type CellOutput =
+  | { type: 'stream'; name: 'stdout' | 'stderr'; text: string }
+  | { type: 'html'; data: string; summary: string; text?: string; /** aggregate-only output of an nt helper */ safe?: boolean }
+  | { type: 'text'; data: string }
+  | { type: 'image'; data: string } // base64 PNG
+  | { type: 'error'; ename: string; evalue: string; traceback: string }
+
+export interface ExecResult {
+  ok: boolean
+  outputs: CellOutput[]
+  durationMs: number
+}
+
+export interface ColumnProfile {
+  name: string
+  dtype: string
+  kind: 'numeric' | 'categorical' | 'datetime' | 'text' | 'boolean'
+  missing: number
+  missingPct: number
+  unique: number
+  stats?: { mean: number; std: number; min: number; q25: number; median: number; q75: number; max: number }
+  /** Category counts, with counts under 5 shown as "<5" (small-cell suppression). */
+  top?: { value: string; count: number | '<5' }[]
+  piiFlags: string[]
+}
+
+export interface DatasetProfile {
+  name: string
+  path: string
+  rows: number
+  cols: number
+  columns: ColumnProfile[]
+  duplicateRows: number
+  warnings: string[]
+  /** Binary columns that look like outcomes, best guess first. */
+  outcomes: string[]
+  /** Low-cardinality columns suitable for grouping (sex, smoking status…). */
+  groups: string[]
+}
+
+// ---------- Notebook / agent ----------
+
+export interface Cell {
+  id: string
+  source: string
+  origin: 'ai' | 'user'
+  status: 'idle' | 'running' | 'done' | 'error'
+  outputs: CellOutput[]
+  durationMs?: number
+}
+
+export interface ChatItem {
+  id: string
+  kind: 'user' | 'assistant' | 'step' | 'note' | 'error' | 'receipt'
+  text?: string
+  streaming?: boolean
+  cellId?: string
+  receipt?: Receipt
+}
+
+/** What left the machine for one LLM call: shown as a receipt under the answer. */
+export interface Receipt {
+  provider: string
+  locality: Locality
+  chars: number
+  /** Plain-language list of what the payload contained. */
+  contained: string[]
+  withheld: string[]
+  messages: { role: string; content: string }[]
+}
+
+/** Events the orchestrator streams to the renderer during a run. */
+export type AgentEvent =
+  | { type: 'status'; text: string }
+  | { type: 'text-start'; id: string }
+  | { type: 'delta'; id: string; text: string }
+  | { type: 'text-end'; id: string; text: string }
+  | { type: 'cell'; cell: Cell }
+  | { type: 'receipt'; receipt: Receipt }
+  | { type: 'note'; text: string }
+  | { type: 'done' }
+  | { type: 'error'; message: string }
+
+export interface AuditEntry {
+  at: string
+  kind: 'llm-request' | 'llm-response' | 'blocked' | 'kernel-exec' | 'dataset-load' | 'export' | 'install'
+  provider?: string
+  locality?: Locality
+  detail: unknown
+}
+
+export const GENERATED_BANNER =
+  'Model-generated. Not a prediction for any real patient. Not clinical evidence.'
+
+// ---------- Sessions (analysis history) ----------
+
+export interface SessionMeta {
+  id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+  /** Number of questions asked. */
+  turns: number
+  pinned?: boolean
+}
+
+/** One saved analysis: the conversation, its notebook cells and the tables it used. Stored locally only. */
+export interface Session extends SessionMeta {
+  items: ChatItem[]
+  cells: Cell[]
+  tables: { name: string; path: string }[]
+}
+
+/** Agent events are tagged with the session they belong to, so a run can finish in the background. */
+export interface SessionEvent {
+  sessionId: string
+  event: AgentEvent
+}
+
+// ---------- First-run / startup device check ----------
+
+export type CheckState = 'ok' | 'missing' | 'outdated' | 'warn' | 'info'
+
+export interface CheckItem {
+  id: string
+  group: 'python' | 'packages' | 'ai' | 'system'
+  label: string
+  detail: string
+  state: CheckState
+  /** Must be fixed before the app can analyse data. */
+  required: boolean
+  /** pip package to install when this item is missing. */
+  pip?: string
+}
+
+export interface SetupReport {
+  at: string
+  pythonPath: string
+  pythonVersion: string | null
+  inVenv: boolean
+  items: CheckItem[]
+  /** Required items that are missing and can be installed with one click. */
+  installable: string[]
+  /** Python itself is missing or too old: cannot be fixed with pip. */
+  needsPython: boolean
+  ready: boolean
+}
+
+// ---------- Model connectors (specialist models the analyst calls as tools) ----------
+
+export type ConnectorId = 'tabpfn' | 'medgemma' | 'scgpt' | 'synapse'
+
+export interface ConnectorConfig {
+  enabled: boolean
+  /** The user confirmed they accepted the model's licence / terms of use. */
+  acceptedTerms: boolean
+  baseUrl?: string
+  model?: string
+  modelDir?: string
+  repoDir?: string
+}
+
+export type ConnectorsConfig = Record<ConnectorId, ConnectorConfig>
+
+export interface ConnectorCheck {
+  label: string
+  ok: boolean
+  detail: string
+}
+
+export interface ConnectorInfo {
+  id: ConnectorId
+  name: string
+  vendor: string
+  tagline: string
+  input: string
+  output: string
+  callAs: string
+  licence: string
+  licenceUrl: string
+  homepage: string
+  config: ConnectorConfig
+  checks: ConnectorCheck[]
+  /** pip packages this connector needs that are not installed. */
+  missingPackages: string[]
+  ready: boolean
+}

@@ -1,0 +1,93 @@
+{
+  "name": "neurotabs-studio",
+  "productName": "NeuroTabs Studio",
+  "version": "0.1.0",
+  "description": "Private, local-first AI data analyst, specialised in health and biomedical data with the Lumi model. LLM orchestrates, analysis runs on your machine.",
+  "main": "./out/main/index.js",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "start": "electron-vite preview",
+    "dist": "electron-vite build && electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "electron": "^38.0.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^3.1.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.6.0",
+    "vite": "^6.3.0"
+  },
+  "dependencies": {},
+  "build": {
+    "appId": "com.neurotabs.studio",
+    "productName": "NeuroTabs Studio",
+    "copyright": "Copyright \u00a9 2026 NeuroTabs",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "icon": "build/icon.png",
+    "extraResources": [
+      {
+        "from": "python",
+        "to": "python",
+        "filter": [
+          "*.py"
+        ]
+      },
+      {
+        "from": "samples",
+        "to": "samples"
+      },
+      {
+        "from": "build",
+        "to": "build",
+        "filter": [
+          "icon.*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "NeuroTabs-Studio-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NeuroTabs Studio",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "author": "NeuroTabs",
+  "homepage": "https://neurotabs.github.io/"
+}

@@ -1,0 +1,260 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron'
+import { randomUUID } from 'crypto'
+import { writeFileSync } from 'fs'
+import { join } from 'path'
+import type { AgentEvent, Cell, ConnectorConfig, ConnectorId, ProviderConfig, Session, Settings } from '../shared/types'
+import { audit, auditFolder, readAudit } from './audit'
+import { kernel } from './kernel'
+import { cancelRun, runAgent } from './orchestrator'
+import { connectorInfo, installConnector, saveConnector } from './connectors'
+import { checkDevice, installPackages } from './setup'
+import { deleteSession, getSession, listSessions, patchSession, saveSession, searchSessions } from './sessions'
+import { testProvider } from './providers/clients'
+import { detectProviders, envKeyFor, listModels } from './providers/detect'
+import { getKey, hasKey, loadSettings, saveSettings, setKey, updateSettings } from './store'
+
+let win: BrowserWindow | null = null
+
+const resourceBase = (): string => (app.isPackaged ? process.resourcesPath : app.getAppPath())
+
+/** Apply the appearance setting to native UI (title-bar buttons, dialogs, prefers-color-scheme). */
+function applyTheme(): void {
+  nativeTheme.themeSource = loadSettings().theme ?? 'dark'
+  const dark = nativeTheme.shouldUseDarkColors
+  try {
+    win?.setTitleBarOverlay({ color: dark ? '#121212' : '#fafafa', symbolColor: dark ? '#a3a3a3' : '#52525b', height: 38 })
+  } catch {
+    /* not supported on this platform */
+  }
+  win?.setBackgroundColor(dark ? '#121212' : '#fafafa')
+}
+nativeTheme.on('updated', applyTheme)
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 640,
+    title: 'NeuroTabs Studio',
+    icon: join(resourceBase(), 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    backgroundColor: '#121212',
+    show: false,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#121212', symbolColor: '#a3a3a3', height: 38 },
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+  win.setMenuBarVisibility(false)
+  applyTheme()
+  win.once('ready-to-show', () => win?.show())
+  // Links open in the system browser, never inside the app.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  else win.loadFile(join(__dirname, '../renderer/index.html'))
+}
+
+const withKeyFlag = (s: Settings): Settings => ({
+  ...s,
+  providers: s.providers.map((p) => ({ ...p, hasKey: hasKey(p.id) || Boolean(envKeyFor(p.baseUrl)) }))
+})
+
+// ---------------- settings & providers
+ipcMain.handle('settings:get', () => withKeyFlag(loadSettings()))
+ipcMain.handle('settings:update', (_e, patch: Partial<Settings>) => {
+  const s = updateSettings(patch)
+  if (patch.pythonPath) kernel.stop()
+  if (patch.theme) applyTheme()
+  return withKeyFlag(s)
+})
+ipcMain.handle('providers:detect', () => detectProviders())
+ipcMain.handle('providers:save', (_e, cfg: ProviderConfig, key?: string | null) => {
+  const s = loadSettings()
+  const p = { ...cfg, id: cfg.id || randomUUID() }
+  delete p.hasKey
+  const i = s.providers.findIndex((x) => x.id === p.id)
+  if (i >= 0) s.providers[i] = { ...s.providers[i], ...p }
+  else s.providers.push(p)
+  if (key !== undefined) setKey(p.id, key)
+  if (!s.activeProviderId) s.activeProviderId = p.id
+  return withKeyFlag(saveSettings(s))
+})
+ipcMain.handle('providers:remove', (_e, id: string) => {
+  const s = loadSettings()
+  s.providers = s.providers.filter((p) => p.id !== id)
+  if (s.activeProviderId === id) s.activeProviderId = s.providers[0]?.id
+  setKey(id, null)
+  return withKeyFlag(saveSettings(s))
+})
+ipcMain.handle('providers:test', async (_e, id: string) => {
+  const s = loadSettings()
+  const p = s.providers.find((x) => x.id === id)
+  if (!p) throw new Error('Provider not found')
+  if (s.privacyMode === 'strict' && p.locality === 'cloud') {
+    return withKeyFlag(s) // strict mode: do not contact cloud providers at all
+  }
+  audit({ kind: 'llm-request', provider: p.name, locality: p.locality, detail: 'Format test (fixed prompt, no data)' })
+  p.lastTest = await testProvider(p)
+  return withKeyFlag(saveSettings(s))
+})
+ipcMain.handle('providers:models', async (_e, id: string) => {
+  const p = loadSettings().providers.find((x) => x.id === id)
+  if (!p?.baseUrl) return []
+  return listModels(p.baseUrl, getKey(p.id) ?? envKeyFor(p.baseUrl))
+})
+
+// ---------------- startup device check
+ipcMain.handle('setup:check', () => checkDevice())
+ipcMain.handle('setup:install', async (e, pkgs: string[]) => {
+  audit({ kind: 'install', detail: { packages: pkgs } })
+  const ok = await installPackages(pkgs, (line) => {
+    if (!e.sender.isDestroyed()) e.sender.send('setup:log', line)
+  })
+  if (ok) kernel.stop() // the next start picks up the new packages
+  return ok
+})
+
+// ---------------- model connectors
+ipcMain.handle('connectors:list', () => connectorInfo())
+ipcMain.handle('connectors:save', (_e, id: ConnectorId, patch: Partial<ConnectorConfig>) => saveConnector(id, patch))
+ipcMain.handle('connectors:install', async (e, id: ConnectorId) => {
+  audit({ kind: 'install', detail: { connector: id } })
+  const ok = await installConnector(id, (line) => {
+    if (!e.sender.isDestroyed()) e.sender.send('setup:log', line)
+  })
+  kernel.stop() // the next start picks up new packages and settings
+  return ok
+})
+ipcMain.handle('connectors:pickFolder', async (_e, title?: string) => {
+  const r = await dialog.showOpenDialog(win!, { title: title || 'Choose a folder', properties: ['openDirectory'] })
+  return r.canceled ? null : r.filePaths[0]
+})
+
+// ---------------- kernel & data
+ipcMain.handle('kernel:start', () => kernel.start())
+ipcMain.handle('kernel:restart', () => kernel.restart())
+ipcMain.handle('kernel:exec', async (_e, code: string) => {
+  const r = await kernel.exec(code)
+  audit({ kind: 'kernel-exec', detail: { code, ok: r.ok, ms: r.durationMs, by: 'user' } })
+  return r
+})
+ipcMain.handle('kernel:datasets', () => kernel.datasets())
+ipcMain.handle('data:open', async () => {
+  const r = await dialog.showOpenDialog(win!, {
+    title: 'Open a table',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Tables', extensions: ['csv', 'tsv', 'txt', 'xlsx', 'xls', 'parquet'] }]
+  })
+  if (r.canceled) return []
+  const out = []
+  for (const f of r.filePaths) {
+    const prof = await kernel.load(f)
+    audit({ kind: 'dataset-load', detail: { file: f, rows: prof.rows, cols: prof.cols } })
+    out.push(prof)
+  }
+  return out
+})
+ipcMain.handle('data:load', async (_e, path: string, name?: string) => {
+  const prof = await kernel.load(path, name)
+  audit({ kind: 'dataset-load', detail: { file: path, rows: prof.rows, cols: prof.cols } })
+  return prof
+})
+ipcMain.handle('data:sample', async () => {
+  const base = app.isPackaged ? process.resourcesPath : app.getAppPath()
+  return kernel.load(join(base, 'samples', 'synthetic_diabetes_cohort.csv'), 'cohort')
+})
+
+// ---------------- agent
+ipcMain.handle('agent:run', async (e, sessionId: string, question: string) => {
+  const emit = (event: AgentEvent): void => {
+    if (!e.sender.isDestroyed()) e.sender.send('agent:event', { sessionId, event })
+  }
+  await runAgent(sessionId, question, { emit })
+})
+ipcMain.handle('agent:cancel', (_e, sessionId: string) => cancelRun(sessionId))
+
+// ---------------- sessions (analysis history)
+ipcMain.handle('sessions:list', () => listSessions())
+ipcMain.handle('sessions:get', (_e, id: string) => getSession(id))
+ipcMain.handle('sessions:save', (_e, s: Session) => saveSession(s))
+ipcMain.handle('sessions:patch', (_e, id: string, patch: { title?: string; pinned?: boolean }) => {
+  patchSession(id, patch)
+  return listSessions()
+})
+ipcMain.handle('sessions:search', (_e, q: string) => searchSessions(q))
+ipcMain.handle('sessions:delete', (_e, id: string) => {
+  cancelRun(id)
+  deleteSession(id)
+  return listSessions()
+})
+
+// ---------------- audit & export
+ipcMain.handle('audit:read', () => readAudit())
+ipcMain.handle('audit:open', () => shell.openPath(auditFolder()))
+ipcMain.handle('notebook:export', async (_e, cells: Cell[]) => {
+  const r = await dialog.showSaveDialog(win!, {
+    title: 'Export notebook',
+    defaultPath: 'neurotabs-analysis.ipynb',
+    filters: [{ name: 'Jupyter notebook', extensions: ['ipynb'] }]
+  })
+  if (r.canceled || !r.filePath) return null
+  const nb = {
+    nbformat: 4,
+    nbformat_minor: 5,
+    metadata: { kernelspec: { name: 'python3', display_name: 'Python 3', language: 'python' }, neurotabs: { exported: new Date().toISOString() } },
+    cells: [
+      {
+        cell_type: 'markdown',
+        metadata: {},
+        source: ['# NeuroTabs Studio analysis\n', '\n', 'Exported code only; outputs (which may contain patient data) are not included. Re-run to reproduce.']
+      },
+      ...cells.map((c) => ({
+        cell_type: 'code',
+        metadata: { neurotabs_origin: c.origin },
+        execution_count: null,
+        outputs: [],
+        source: c.source.split(/(?<=\n)/)
+      }))
+    ]
+  }
+  writeFileSync(r.filePath, JSON.stringify(nb, null, 1), 'utf-8')
+  audit({ kind: 'export', detail: { file: r.filePath, cells: cells.length, outputsIncluded: false } })
+  return r.filePath
+})
+// ---------------- charts & images
+ipcMain.handle('image:save', async (_e, base64: string, name: string) => {
+  const r = await dialog.showSaveDialog(win!, {
+    title: 'Export image',
+    defaultPath: `${(name || 'chart').replace(/[^\w.-]+/g, '_')}.png`,
+    filters: [{ name: 'PNG image', extensions: ['png'] }]
+  })
+  if (r.canceled || !r.filePath) return null
+  writeFileSync(r.filePath, Buffer.from(base64, 'base64'))
+  audit({ kind: 'export', detail: { file: r.filePath, type: 'image' } })
+  return r.filePath
+})
+ipcMain.handle('image:copy', (_e, base64: string) => {
+  clipboard.writeImage(nativeImage.createFromBuffer(Buffer.from(base64, 'base64')))
+  return true
+})
+ipcMain.handle('shell:open', (_e, url: string) => {
+  if (/^https:\/\//.test(url)) shell.openExternal(url)
+})
+
+if (process.platform === 'win32') app.setAppUserModelId('com.neurotabs.studio')
+
+app.whenReady().then(() => {
+  createWindow()
+  app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow())
+})
+app.on('window-all-closed', () => {
+  kernel.stop()
+  if (process.platform !== 'darwin') app.quit()
+})

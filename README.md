@@ -1,0 +1,150 @@
+<p align="center">
+  <img src="docs/assets/neurotabs-icon.png" alt="NeuroTabs icon" width="120">
+</p>
+
+<h1 align="center">NeuroTabs Studio</h1>
+
+<p align="center">
+  <b>Private, local-first AI data analyst</b><br>
+  Works with any table, specialised in health and biomedical data with the Lumi model.
+</p>
+
+<p align="center">
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-1f5fe0">
+  <img alt="Electron" src="https://img.shields.io/badge/Electron-38-1f5fe0">
+  <img alt="Python 3.9+" src="https://img.shields.io/badge/Python-3.9%2B-1f5fe0">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-1f5fe0"></a>
+  <img alt="Status: research prototype" src="https://img.shields.io/badge/status-research%20prototype-orange">
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshot-home.png" alt="NeuroTabs Studio start screen" width="860">
+</p>
+
+Ask a question about your data in plain language. An AI model plans the analysis and writes Python; the code runs **on your computer**, and every answer comes with the code that produced it. Your rows never go to the AI: it sees column names, summary statistics and filtered results only.
+
+> **Status: research prototype (v0.1.0).** Not for clinical decisions. Lumi, NeuroTabs' tabular foundation model, is still in research, so cohort augmentation and patient simulation are shown as *coming soon*.
+
+## Features
+
+- **Chat-first analysis.** Answers stream in; each analysis step appears as a card with its tables and charts, and the full code is one click away. A notebook drawer lets you edit and re-run any cell, and export to `.ipynb` (code only).
+- **Built-in clinical helpers.** `nt.table1`, `nt.missing_report`, `nt.plausibility` and `nt.predict` give Table 1, missing-data patterns, clinical range checks, and models with AUROC, 95% CIs and calibration. Counts under 5 are shown as "<5".
+- **Any AI model.** Any OpenAI-compatible endpoint: local (Ollama, LM Studio, llama-server, Jan) or cloud (OpenAI, Anthropic, Gemini, Groq, OpenRouter, ...), or the Claude Code CLI. The app detects what is installed.
+- **Connectors.** Specialist models the analyst can call, all running locally: TabPFN (tabular prediction), MedGemma (clinical notes to columns), scGPT (single-cell embeddings) and [Synapse](https://github.com/mahayasa/synapse) (synthetic tables with a quality and privacy scorecard).
+- **Charts you can use.** Zoom, pan, copy and export any chart as PNG.
+- **History.** Analyses are saved locally, with search, rename and pin.
+- **Startup check.** On launch the app checks Python, the analysis packages, the AI model and the computer, and installs missing packages only after you click *Proceed to install*.
+- **Light and dark appearance.**
+
+<p align="center">
+  <img src="docs/assets/screenshot-analysis.png" alt="An analysis with a chart" width="860">
+</p>
+
+## Privacy
+
+| | Local model | Cloud model |
+|---|---|---|
+| Column names, types, missing values | yes | yes |
+| Summary statistics (counts under 5 shown as "<5") | yes | yes |
+| Tables from the built-in helpers (e.g. Table 1) | yes | yes, aggregates only |
+| Other tables and printed output | first rows, on this computer | shape only; output that may show rows is withheld |
+| Raw rows, identifier values, figures, files | no | no |
+
+- **Strict mode** allows local models only; cloud models are never contacted. **Standard mode** allows cloud models with the minimal view above.
+- Every request to an AI model is written, with its exact content, to a local audit log. Each answer has a receipt showing what was sent and what stayed on the computer.
+- API keys are encrypted with the operating system's credential protection. There is no telemetry.
+- These are safeguards, not guarantees: aggregates from small cohorts can still reveal information. The full privacy statement is in the app (Settings → Privacy statement).
+
+## Connectors
+
+<p align="center">
+  <img src="docs/assets/screenshot-connectors.png" alt="Connectors directory" width="860">
+</p>
+
+| Connector | What it does | Licence / terms |
+|---|---|---|
+| TabPFN (Prior Labs) | Predicts an outcome and compares with a logistic or linear baseline | Code Apache 2.0; weights 2.5+ gated on Hugging Face, non-commercial |
+| MedGemma (Google HAI-DEF) | Reads a free-text column and adds structured columns; local server only | Health AI Developer Foundations Terms of Use |
+| scGPT (Bo Wang lab) | Embeds single cells from an `.h5ad` file | See the scGPT repository |
+| Synapse | Trains a local CTGAN, TVAE or Gaussian copula, samples synthetic rows, scores fidelity, utility, privacy and leakage | MIT |
+
+Each connector is off until you accept its terms and switch it on. Check each model's licence before commercial use.
+
+## Install
+
+### Windows installer
+
+Download `NeuroTabs-Studio-Setup-<version>.exe` from the Releases page and run it. The installer is **not code-signed** yet, so Windows SmartScreen may show "Windows protected your PC": choose **More info → Run anyway**.
+
+You also need **Python 3.9 or newer** ([python.org](https://www.python.org/downloads/)). On first launch the app checks Python and offers to install the analysis packages (pandas, NumPy, Matplotlib, SciPy, scikit-learn; optional openpyxl and PyArrow).
+
+For the AI, either run a local model (for example [Ollama](https://ollama.com/)) or add a cloud API key in **Settings → AI models**.
+
+### From source
+
+Requirements: Node.js 20+, Python 3.9+.
+
+```powershell
+git clone <this repository>
+cd neurotabs-studio
+npm install
+npm run dev       # development, with hot reload
+npm start         # build and run
+```
+
+Build the Windows installer (`dist/NeuroTabs-Studio-Setup-<version>.exe`):
+
+```powershell
+npm run dist
+```
+
+## How it works
+
+```
+Electron renderer (React)   chat · notebook · data · connectors · settings
+        │ IPC (context isolation, sandboxed preload)
+Electron main               orchestrator · privacy filter · providers · connectors · audit log · sessions
+        │ JSON lines over stdin/stdout            │ HTTP / headless CLI
+python/kernel.py            AI model: any OpenAI-compatible endpoint, or Claude Code
+(pandas, nt helpers,
+ connectors)
+        │
+your files: CSV / TSV / Excel / Parquet, read in place
+```
+
+1. You ask a question. The AI gets the schema and summary statistics, filtered by the privacy rules.
+2. It replies with a short plan and at most one Python block.
+3. The local kernel runs the code. Tables and charts are shown to you; a filtered summary goes back to the AI.
+4. This repeats for up to six steps, then the AI answers with key findings and caveats.
+
+| Path | Role |
+|---|---|
+| `src/main/orchestrator.ts` | Agent loop and system prompt |
+| `src/main/privacy.ts` | What the AI may see: schema, aggregates, small-cell suppression, identifier scrubbing |
+| `src/main/providers/` | Model detection and clients (OpenAI-compatible, Claude Code) |
+| `src/main/connectors.ts` | Connector catalogue, status checks and installs |
+| `src/main/setup.ts` | Startup device check and package installer |
+| `src/main/audit.ts`, `sessions.ts`, `store.ts` | Audit log, saved analyses, settings and encrypted keys |
+| `python/kernel.py` | Persistent Python kernel: runs code, captures tables and charts, profiles data |
+| `python/nt_health.py` | Clinical helpers (`nt.table1`, `nt.missing_report`, `nt.plausibility`, `nt.predict`) |
+| `python/nt_connectors.py` | Connector functions (`nt.tabpfn`, `nt.medgemma_extract`, `nt.scgpt_embed`, `nt.synapse_generate`) |
+| `src/renderer/` | React UI |
+
+## Roadmap
+
+- **Lumi** (in research): cohort augmentation and patient simulation, with a Validator scorecard.
+- A no-AI guided mode for the analysis tiles, and one-click local model setup.
+- Column-name pseudonymisation for cloud models; offline mode and one-click wipe.
+- Bundled Python runtime; signed installer.
+- More connectors: AlphaGenome, Geneformer, ESM, Evo 2.
+- Teams (sign-in, shared analyses, team privacy policy).
+
+## Disclaimer
+
+NeuroTabs Studio is research software. It does not give medical advice, and its results must not be used for clinical decisions. You are responsible for having the right to use your data (ethics approval, data-use agreements, consent) and for meeting the laws that apply to you, such as Thailand's PDPA, the GDPR or HIPAA. Generated data is labelled "Model-generated. Not a prediction for any real patient. Not clinical evidence."
+
+## License
+
+[MIT](LICENSE) © 2026 NeuroTabs.
+
+This licence covers NeuroTabs Studio's own code. The models and tools you connect (AI providers, TabPFN, MedGemma, scGPT, Synapse) keep their own licences and terms; check them before use.

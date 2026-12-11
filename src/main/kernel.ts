@@ -1,0 +1,129 @@
+import { app } from 'electron'
+import { ChildProcessWithoutNullStreams, spawn } from 'child_process'
+import { existsSync, mkdirSync } from 'fs'
+import { join } from 'path'
+import { createInterface } from 'readline'
+import type { DatasetProfile, ExecResult } from '../shared/types'
+import { dataDir, loadSettings } from './store'
+
+type Pending = { resolve: (v: any) => void; reject: (e: Error) => void }
+
+/** Manages the local Python process that holds the data and runs all analysis code. */
+class Kernel {
+  private proc?: ChildProcessWithoutNullStreams
+  private pending = new Map<number, Pending>()
+  private nextId = 1
+  private ready?: Promise<{ python: string }>
+  private stderrTail = ''
+
+  private scriptPath(): string {
+    const base = app.isPackaged ? process.resourcesPath : app.getAppPath()
+    return join(base, 'python', 'kernel.py')
+  }
+
+  start(): Promise<{ python: string }> {
+    if (this.ready) return this.ready
+    const workDir = join(dataDir(), 'workspace')
+    if (!existsSync(workDir)) mkdirSync(workDir, { recursive: true })
+    const python = loadSettings().pythonPath
+    this.stderrTail = ''
+    this.ready = new Promise((resolve, reject) => {
+      const proc = spawn(python, ['-u', this.scriptPath()], {
+        cwd: workDir,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', MPLBACKEND: 'Agg' },
+        windowsHide: true
+      })
+      this.proc = proc
+      let started = false
+      proc.on('error', (e) => {
+        if (this.proc === proc) this.ready = undefined
+        reject(new Error(`Could not start Python ("${python}"): ${e.message}`))
+      })
+      proc.stderr.on('data', (d) => {
+        this.stderrTail = (this.stderrTail + d.toString()).slice(-4000)
+      })
+      proc.on('exit', (code) => {
+        const err = new Error(`Python kernel stopped (exit ${code}). ${this.stderrTail.trim().split('\n').slice(-3).join(' ')}`)
+        if (!started) reject(err)
+        if (this.proc === proc) {
+          for (const p of this.pending.values()) p.reject(err)
+          this.pending.clear()
+          this.proc = undefined
+          this.ready = undefined
+        }
+      })
+      createInterface({ input: proc.stdout }).on('line', (line) => {
+        let msg: any
+        try {
+          msg = JSON.parse(line)
+        } catch {
+          return
+        }
+        if (msg.id === 0 && msg.ready) {
+          started = true
+          resolve({ python: msg.python })
+          // Push connector settings into the fresh kernel.
+          this.configure(loadSettings().connectors ?? {}).catch(() => {})
+          return
+        }
+        const p = this.pending.get(msg.id)
+        if (p) {
+          this.pending.delete(msg.id)
+          p.resolve(msg)
+        }
+      })
+    })
+    return this.ready
+  }
+
+  private async request<T = any>(payload: Record<string, unknown>): Promise<T> {
+    await this.start()
+    const id = this.nextId++
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject })
+      this.proc!.stdin.write(JSON.stringify({ id, ...payload }) + '\n')
+    })
+  }
+
+  async exec(code: string): Promise<ExecResult> {
+    const r = await this.request({ cmd: 'exec', code })
+    return { ok: r.ok, outputs: r.outputs ?? [], durationMs: r.durationMs ?? 0 }
+  }
+
+  async load(path: string, name?: string): Promise<DatasetProfile> {
+    const r = await this.request({ cmd: 'load', path, name })
+    if (!r.ok) throw new Error(r.error)
+    return r.profile
+  }
+
+  async datasets(): Promise<DatasetProfile[]> {
+    const r = await this.request({ cmd: 'datasets' })
+    if (!r.ok) throw new Error(r.error)
+    return r.datasets
+  }
+
+  async configure(connectors: unknown): Promise<void> {
+    await this.request({ cmd: 'configure', connectors })
+  }
+
+  async connectorStatus(): Promise<Record<string, boolean>> {
+    const r = await this.request({ cmd: 'connector_status' })
+    return r.status ?? {}
+  }
+
+  async restart(): Promise<{ python: string }> {
+    this.stop()
+    return this.start()
+  }
+
+  /** Interrupting a running cell = restarting the process (variables are lost). */
+  stop(): void {
+    for (const p of this.pending.values()) p.reject(new Error('Kernel was restarted.'))
+    this.pending.clear()
+    this.proc?.kill()
+    this.proc = undefined
+    this.ready = undefined
+  }
+}
+
+export const kernel = new Kernel()

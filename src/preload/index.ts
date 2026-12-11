@@ -1,0 +1,56 @@
+import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron'
+import type { SessionEvent } from '../shared/types'
+
+const invoke = ipcRenderer.invoke.bind(ipcRenderer)
+
+function on<T>(channel: string, cb: (v: T) => void): () => void {
+  const fn = (_e: IpcRendererEvent, v: T): void => cb(v)
+  ipcRenderer.on(channel, fn)
+  return () => ipcRenderer.removeListener(channel, fn)
+}
+
+const api = {
+  getSettings: () => invoke('settings:get'),
+  updateSettings: (patch: unknown) => invoke('settings:update', patch),
+  detectProviders: () => invoke('providers:detect'),
+  saveProvider: (cfg: unknown, key?: string | null) => invoke('providers:save', cfg, key),
+  removeProvider: (id: string) => invoke('providers:remove', id),
+  testProvider: (id: string) => invoke('providers:test', id),
+  listModels: (id: string) => invoke('providers:models', id),
+
+  checkDevice: () => invoke('setup:check'),
+  installPackages: (pkgs: string[]) => invoke('setup:install', pkgs),
+  onSetupLog: (cb: (line: string) => void) => on('setup:log', cb),
+  listConnectors: () => invoke('connectors:list'),
+  saveConnector: (id: string, patch: unknown) => invoke('connectors:save', id, patch),
+  pickFolder: (title?: string) => invoke('connectors:pickFolder', title),
+  installConnector: (id: string) => invoke('connectors:install', id),
+  startKernel: () => invoke('kernel:start'),
+  restartKernel: () => invoke('kernel:restart'),
+  exec: (code: string) => invoke('kernel:exec', code),
+  datasets: () => invoke('kernel:datasets'),
+  openData: () => invoke('data:open'),
+  loadSample: () => invoke('data:sample'),
+
+  runAgent: (sessionId: string, q: string) => invoke('agent:run', sessionId, q),
+  cancelAgent: (sessionId: string) => invoke('agent:cancel', sessionId),
+  onAgentEvent: (cb: (e: SessionEvent) => void) => on('agent:event', cb),
+  loadTable: (path: string, name?: string) => invoke('data:load', path, name),
+
+  listSessions: () => invoke('sessions:list'),
+  getSession: (id: string) => invoke('sessions:get', id),
+  saveSession: (s: unknown) => invoke('sessions:save', s),
+  deleteSession: (id: string) => invoke('sessions:delete', id),
+  patchSession: (id: string, patch: unknown) => invoke('sessions:patch', id, patch),
+  searchSessions: (q: string) => invoke('sessions:search', q),
+
+  readAudit: () => invoke('audit:read'),
+  openAuditFolder: () => invoke('audit:open'),
+  exportNotebook: (cells: unknown) => invoke('notebook:export', cells),
+  openExternal: (url: string) => invoke('shell:open', url),
+  saveImage: (b64: string, name: string) => invoke('image:save', b64, name),
+  copyImage: (b64: string) => invoke('image:copy', b64)
+}
+
+contextBridge.exposeInMainWorld('api', api)
+export type Api = typeof api

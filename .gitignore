@@ -1,0 +1,14 @@
+node_modules/
+out/
+dist/
+*.log
+.DS_Store
+*.tsbuildinfo
+__pycache__/
+*.pyc
+.env
+.env.*
+synapse_runs/
+.vscode/
+.idea/
+Thumbs.db

@@ -1,0 +1,166 @@
+import { spawn } from 'child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { createInterface } from 'readline'
+import type { ProviderConfig, ProviderTestResult } from '../../shared/types'
+import { getKey } from '../store'
+import { envKeyFor } from './detect'
+
+export interface ChatMsg {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
+type OnDelta = (text: string) => void
+
+/** One interface for every provider; streams text through onDelta and resolves with the full reply. */
+export async function chat(p: ProviderConfig, messages: ChatMsg[], signal?: AbortSignal, onDelta?: OnDelta): Promise<string> {
+  if (p.type === 'claude-code') return claudeCodeChat(p, messages, signal, onDelta)
+  return openAiChat(p, messages, signal, onDelta)
+}
+
+function keyFor(p: ProviderConfig): string | undefined {
+  return getKey(p.id) ?? envKeyFor(p.baseUrl)
+}
+
+async function openAiChat(p: ProviderConfig, messages: ChatMsg[], signal?: AbortSignal, onDelta?: OnDelta): Promise<string> {
+  if (!p.baseUrl) throw new Error('This provider has no base URL.')
+  if (!p.model) throw new Error('Pick a model for this provider first.')
+  const key = keyFor(p)
+  const res = await fetch(`${p.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+    body: JSON.stringify({ model: p.model, messages, temperature: 0.2, stream: true })
+  })
+  if (!res.ok || !res.body) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`${p.name}: ${res.status} ${res.statusText} ${text.slice(0, 300)}`)
+  }
+  // Server-sent events: "data: {json}" lines, ending with "data: [DONE]".
+  let full = ''
+  let buf = ''
+  const decoder = new TextDecoder()
+  const reader = res.body.getReader()
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+    const lines = buf.split('\n')
+    buf = lines.pop() ?? ''
+    for (const line of lines) {
+      const t = line.trim()
+      if (!t.startsWith('data:')) continue
+      const data = t.slice(5).trim()
+      if (data === '[DONE]') continue
+      try {
+        const d = JSON.parse(data)?.choices?.[0]?.delta?.content
+        if (d) {
+          full += d
+          onDelta?.(d)
+        }
+      } catch {
+        /* partial line */
+      }
+    }
+  }
+  return full
+}
+
+/**
+ * Claude Code in headless mode. Built-in tools are switched off and it runs in an empty
+ * temp folder, so it can only answer with text: it cannot read the user's files.
+ * The whole conversation is sent each turn (stateless, no saved session).
+ */
+function claudeCodeChat(p: ProviderConfig, messages: ChatMsg[], signal?: AbortSignal, onDelta?: OnDelta): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'neurotabs-cc-'))
+  const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n')
+  const sysFile = join(dir, 'system.txt')
+  writeFileSync(sysFile, system, 'utf-8')
+  const transcript = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => `<${m.role}>\n${m.content}\n</${m.role}>`)
+    .join('\n\n')
+  const prompt = `${transcript}\n\nReply as the assistant to the last user turn. Reply with the assistant text only.`
+
+  const args = [
+    '-p',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--tools', '',
+    '--system-prompt-file', sysFile,
+    '--no-session-persistence',
+    '--strict-mcp-config'
+  ]
+  if (p.model) args.push('--model', p.model)
+
+  return new Promise((resolve, reject) => {
+    const proc = spawn(p.command || 'claude', args, { cwd: dir, windowsHide: true, signal })
+    let streamed = ''
+    let result: string | null = null
+    let isError = false
+    let err = ''
+    createInterface({ input: proc.stdout }).on('line', (line) => {
+      let ev: any
+      try {
+        ev = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta' && ev.event.delta?.type === 'text_delta') {
+        streamed += ev.event.delta.text
+        onDelta?.(ev.event.delta.text)
+      } else if (ev.type === 'result') {
+        result = typeof ev.result === 'string' ? ev.result : streamed
+        isError = Boolean(ev.is_error)
+      }
+    })
+    proc.stderr.on('data', (d) => (err += d.toString()))
+    proc.on('error', (e) => {
+      cleanup()
+      reject(new Error(e.name === 'AbortError' ? 'Stopped.' : `Could not run Claude Code: ${e.message}`))
+    })
+    proc.on('close', (code) => {
+      cleanup()
+      if (result === null) return reject(new Error(`Claude Code exited with ${code}: ${err.slice(0, 400)}`))
+      if (isError) return reject(new Error(`Claude Code: ${result}`))
+      resolve(result || streamed)
+    })
+    proc.stdin.end(prompt, 'utf-8')
+    function cleanup(): void {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+      } catch {
+        /* ignore */
+      }
+    }
+  })
+}
+
+/** Quick check: can the model follow the reply format the orchestrator relies on? */
+export async function testProvider(p: ProviderConfig): Promise<ProviderTestResult> {
+  const t0 = Date.now()
+  const at = new Date().toISOString()
+  try {
+    const reply = await chat(p, [
+      { role: 'system', content: 'You write short Python snippets. Answer with exactly one ```python fenced block and nothing else.' },
+      { role: 'user', content: 'Write Python that prints the JSON object {"ok": true, "sum": 5} where sum is computed as 2+3, using the json module.' }
+    ])
+    const latencyMs = Date.now() - t0
+    const code = /```(?:python|py)?\s*\n([\s\S]*?)```/i.exec(reply)?.[1]
+    if (!code) return { ok: false, at, latencyMs, message: `Replied, but without a python code block: "${reply.slice(0, 120)}"` }
+    const looksRight = /json/.test(code) && /print/.test(code)
+    return {
+      ok: looksRight,
+      at,
+      latencyMs,
+      message: looksRight
+        ? `Format test passed in ${(latencyMs / 1000).toFixed(1)} s`
+        : 'Replied with code, but it does not look like the requested snippet'
+    }
+  } catch (e: any) {
+    return { ok: false, at, latencyMs: Date.now() - t0, message: e?.message ?? String(e) }
+  }
+}
