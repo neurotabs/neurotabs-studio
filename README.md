@@ -123,6 +123,7 @@ npm run dist
 - **Lumi** (in research): cohort augmentation and patient simulation, with a Validator scorecard.
 - **Artifacts**: a place to store and share your generated synthetic data.
 - macOS and Linux installers.
+- **Database connectors**: analyse tables straight from local databases such as MySQL and PostgreSQL.
 - More connectors: AlphaGenome, Geneformer, ESM, Evo 2.
 - Teams (sign-in, shared analyses, team privacy policy).
 
