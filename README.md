@@ -100,18 +100,6 @@ npm run dist
 
 ## How it works
 
-```
-Electron renderer (React)   chat · notebook · data · connectors · settings
-        │ IPC (context isolation, sandboxed preload)
-Electron main               orchestrator · privacy filter · providers · connectors · audit log · sessions
-        │ JSON lines over stdin/stdout            │ HTTP / headless CLI
-python/kernel.py            AI model: any OpenAI-compatible endpoint, or Claude Code
-(pandas, nt helpers,
- connectors)
-        │
-your files: CSV / TSV / Excel / Parquet, read in place
-```
-
 1. You ask a question. The AI gets the schema and summary statistics, filtered by the privacy rules.
 2. It replies with a short plan and at most one Python block.
 3. The local kernel runs the code. Tables and charts are shown to you; a filtered summary goes back to the AI.
@@ -133,9 +121,7 @@ your files: CSV / TSV / Excel / Parquet, read in place
 ## Roadmap
 
 - **Lumi** (in research): cohort augmentation and patient simulation, with a Validator scorecard.
-- A no-AI guided mode for the analysis tiles, and one-click local model setup.
-- Column-name pseudonymisation for cloud models; offline mode and one-click wipe.
-- Bundled Python runtime; signed installer.
+- **Artifacts**: a place to store and share your generated synthetic data.
 - More connectors: AlphaGenome, Geneformer, ESM, Evo 2.
 - Teams (sign-in, shared analyses, team privacy policy).
 
