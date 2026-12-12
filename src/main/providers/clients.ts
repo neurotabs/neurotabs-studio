@@ -28,15 +28,30 @@ async function openAiChat(p: ProviderConfig, messages: ChatMsg[], signal?: Abort
   if (!p.baseUrl) throw new Error('This provider has no base URL.')
   if (!p.model) throw new Error('Pick a model for this provider first.')
   const key = keyFor(p)
-  const res = await fetch(`${p.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    signal,
-    headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-    body: JSON.stringify({ model: p.model, messages, temperature: 0.2, stream: true })
-  })
+  if (!key && p.locality === 'cloud') {
+    throw new Error('No API key is saved for this provider. Paste the key in the API key box, press Enter, and check that it says "saved".')
+  }
+  const send = (stream: boolean): Promise<Response> =>
+    fetch(`${p.baseUrl!.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+      body: JSON.stringify({ model: p.model, messages, temperature: 0.2, stream })
+    })
+  let res = await send(true)
+  // Some servers do not stream: ask again for a single reply.
+  if (!res.ok && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 403) {
+    res = await send(false)
+  }
   if (!res.ok || !res.body) {
     const text = await res.text().catch(() => '')
     throw new Error(`${p.name}: ${res.status} ${res.statusText} ${text.slice(0, 300)}`)
+  }
+  if (!(res.headers.get('content-type') ?? '').includes('event-stream')) {
+    const body: any = await res.json().catch(() => null)
+    const text = String(body?.choices?.[0]?.message?.content ?? body?.choices?.[0]?.text ?? '')
+    if (text) onDelta?.(text)
+    return text
   }
   // Server-sent events: "data: {json}" lines, ending with "data: [DONE]".
   let full = ''
