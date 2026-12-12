@@ -97,6 +97,8 @@ No paid AI plan and no local model? Start with **`gemini-3.8-flash`** on Google 
 
 3. Click **Test**, then select Gemini as the active model.
 
+**Want to try Gemini 4 Hydrogen?** Set **Model** to **`gemini-4-hydrogen`** instead. It is also on the free tier, but newer models usually get a smaller free quota, so it may hit its rate or daily limit sooner than `gemini-3.8-flash`. Check its limits in AI Studio. When it is limited, NeuroTabs shows the provider's error: switch the model back to `gemini-3.8-flash` and carry on.
+
 Gemini is a cloud model: it receives column names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Free-tier prompts may be used by Google to improve its products, and free rate limits are shown in AI Studio. If you reach the limit, `gemini-3.5-flash-lite` is a lighter backup. For fully private use, choose a local model instead.
 
 ### From source
