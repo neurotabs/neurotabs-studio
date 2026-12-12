@@ -80,6 +80,25 @@ You also need **Python 3.9 or newer** ([python.org](https://www.python.org/downl
 
 For the AI, either run a local model (for example [Ollama](https://ollama.com/)) or add a cloud API key in **Settings → AI models**.
 
+### Free starter AI model: Gemini 3.8 Flash
+
+No paid AI plan and no local model? Start with **`gemini-3.8-flash`** on Google AI Studio's free tier (no credit card). It writes analysis code reliably and has a 1M-token context.
+
+1. Create a free API key at [aistudio.google.com](https://aistudio.google.com/) (**Get API key → Create API key**).
+2. In NeuroTabs Studio open **Settings → AI models → Add manually → + Custom endpoint** and fill in:
+
+   | Field | Value |
+   |---|---|
+   | Name | `Gemini` |
+   | Base URL | `https://generativelanguage.googleapis.com/v1beta/openai` |
+   | API key | your key, then click **Save key** (it is encrypted by the operating system) |
+   | Model | `gemini-3.8-flash` |
+   | Where it runs | cloud |
+
+3. Click **Test**, then select Gemini as the active model.
+
+Gemini is a cloud model: it receives column names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Free-tier prompts may be used by Google to improve its products, and free rate limits are shown in AI Studio. If you reach the limit, `gemini-3.5-flash-lite` is a lighter backup. For fully private use, choose a local model instead.
+
 ### From source
 
 Requirements: Node.js 20+, Python 3.9+.
