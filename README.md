@@ -36,10 +36,6 @@ Ask a question about your data in plain language. An AI model plans the analysis
 - **Startup check.** On launch the app checks Python, the analysis packages, the AI model and the computer, and installs missing packages only after you click *Proceed to install*.
 - **Light and dark appearance.**
 
-<p align="center">
-  <img src="docs/assets/screenshot-analysis.png" alt="An analysis with a chart" width="860">
-</p>
-
 ## Privacy
 
 | | Local model | Cloud model |
@@ -56,10 +52,6 @@ Ask a question about your data in plain language. An AI model plans the analysis
 - These are safeguards, not guarantees: aggregates from small cohorts can still reveal information. The full privacy statement is in the app (Settings → Privacy statement).
 
 ## Connectors
-
-<p align="center">
-  <img src="docs/assets/screenshot-connectors.png" alt="Connectors directory" width="860">
-</p>
 
 | Connector | What it does | Licence / terms |
 |---|---|---|
