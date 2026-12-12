@@ -128,7 +128,7 @@ npm run dist
 
 ## Disclaimer
 
-NeuroTabs Studio is research software. It does not give medical advice, and its results must not be used for clinical decisions. You are responsible for having the right to use your data (ethics approval, data-use agreements, consent) and for meeting the laws that apply to you, such as Thailand's PDPA, the GDPR or HIPAA. Generated data is labelled "Model-generated. Not a prediction for any real patient. Not clinical evidence."
+NeuroTabs Studio is research software. It does not give medical advice, and its results must not be used for clinical decisions. You are responsible for having the right to use your data (ethics approval, data-use agreements, consent) and for meeting the laws that apply to you, such as the GDPR or HIPAA. Generated data is labelled "Model-generated. Not a prediction for any real patient. Not clinical evidence."
 
 ## License
 
