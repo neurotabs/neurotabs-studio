@@ -142,7 +142,11 @@ npm run dist
 - **Artifacts**: a place to store and share your generated synthetic data.
 - macOS and Linux installers.
 - **Database connectors**: analyse tables straight from local databases such as MySQL and PostgreSQL.
-- More connectors: AlphaGenome, Geneformer, ESM, Evo 2.
+- **More connectors**, chosen from the most cited biomedical foundation models in ["Tracing the rise of biomedical foundation models"](https://www.nature.com/articles/s41587-026-03135-y) (*Nature Biotechnology*, 2026):
+  - *Natural language:* BioBERT, PubMedBERT, MediPhi-Instruct
+  - *Imaging and signals:* UNI, ConVIRT, MedCLIP, BiomedCLIP, Quilt-1M
+  - *Omics:* Geneformer, scBERT, Nicheformer, OmiCLIP, scGPT-spatial
+  - *Molecular sequences:* ESM-1b, ESM3, ProtTrans, DNABERT, Evo 2, Borzoi
 - Teams (sign-in, shared analyses, team privacy policy).
 
 ## Disclaimer
