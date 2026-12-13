@@ -72,26 +72,31 @@ You also need **Python 3.9 or newer** ([python.org](https://www.python.org/downl
 
 For the AI, either run a local model (for example [Ollama](https://ollama.com/)) or add a cloud API key in **Settings → AI models**.
 
-### Free starter AI model: Gemini 3.8 Flash
+### Low-cost starter AI model: DeepSeek
 
-No paid AI plan and no local model? Start with **`gemini-3.8-flash`** on Google AI Studio's free tier (no credit card). It writes analysis code reliably and has a 1M-token context.
+No AI plan and no local model? **DeepSeek** is a cheap, capable cloud option. It is pay-as-you-go: you top up a small balance, and usage is deducted from it (no free tier is stated in its docs).
 
-1. Create a free API key at [aistudio.google.com](https://aistudio.google.com/) (**Get API key → Create API key**).
+1. Create an account and an API key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys), and add a small balance.
 2. In NeuroTabs Studio open **Settings → AI models → Add manually → + Custom endpoint** and fill in:
 
    | Field | Value |
    |---|---|
-   | Name | `Gemini` |
-   | Base URL | `https://generativelanguage.googleapis.com/v1beta/openai` |
+   | Name | `DeepSeek` |
+   | Base URL | `https://api.deepseek.com` |
    | API key | your key, then click **Save key** (it is encrypted by the operating system) |
-   | Model | `gemini-3.8-flash` |
+   | Model | `deepseek-flash` |
    | Where it runs | cloud |
 
-3. Click **Test**, then select Gemini as the active model.
+3. Click **Test**, then select DeepSeek as the active model.
 
-**Want to try Gemini 4 Hydrogen?** Set **Model** to **`gemini-4-hydrogen`** instead. It is also on the free tier, but newer models usually get a smaller free quota, so it may hit its rate or daily limit sooner than `gemini-3.8-flash`. Check its limits in AI Studio. When it is limited, NeuroTabs shows the provider's error: switch the model back to `gemini-3.8-flash` and carry on.
+| Model | Use it for | Price per 1M tokens (input, cache miss / output) |
+|---|---|---|
+| `deepseek-flash` | Recommended default: fast and very low cost, 1M-token context | $0.15–0.30 / $0.60–1.20 |
+| `deepseek-v4-pro` | Harder, multi-step analyses | $0.66–1.32 / $1.98–3.96 |
 
-Gemini is a cloud model: it receives column names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Free-tier prompts may be used by Google to improve its products, and free rate limits are shown in AI Studio. If you reach the limit, `gemini-3.5-flash-lite` is a lighter backup. For fully private use, choose a local model instead.
+The lower price in each range is off-peak. Peak hours are 01:00–04:00 and 06:00–10:00 UTC on weekdays; all other hours, including weekends, are off-peak at half price. Prices are from [DeepSeek's pricing page](https://api-docs.deepseek.com/quick_start/pricing/) and can change, so check it before you rely on them. Both models use a "thinking" mode by default, which can make answers slower.
+
+DeepSeek is a cloud model: it receives column names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Check DeepSeek's terms and privacy policy for how it handles what you send. For fully private use, choose a local model instead.
 
 ### From source
 
