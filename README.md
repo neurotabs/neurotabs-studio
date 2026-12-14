@@ -72,9 +72,16 @@ You also need **Python 3.9 or newer** ([python.org](https://www.python.org/downl
 
 For the AI, either run a local model (for example [Ollama](https://ollama.com/)) or add a cloud API key in **Settings → AI models**.
 
-### Free starter AI model: Gemini 3.8 Flash
+### Free starter AI model: Gemini
 
-No paid AI plan and no local model? Start with **`gemini-3.8-flash`** on Google AI Studio's free tier (no credit card). It writes analysis code reliably and has a 1M-token context.
+No paid AI plan and no local model? Use Google AI Studio's free Gemini tier (no credit card):
+
+| Model | Use it for |
+|---|---|
+| **`gemini-3.1-flash-lite`** | Daily tasks: profiling a table, Table 1, quick questions and charts. Fast and light on the free limits. |
+| **`gemini-3.8-flash`** | Heavier tasks: prediction models, multi-step analyses and wide tables. Stronger at writing analysis code. |
+
+Both have a 1M-token context.
 
 1. Create a free API key at [aistudio.google.com](https://aistudio.google.com/) (**Get API key → Create API key**).
 2. In NeuroTabs Studio open **Settings → AI models → Add manually → + Custom endpoint** and fill in:
@@ -84,14 +91,14 @@ No paid AI plan and no local model? Start with **`gemini-3.8-flash`** on Google 
    | Name | `Gemini` |
    | Base URL | `https://generativelanguage.googleapis.com/v1beta/openai` |
    | API key | your key, then click **Save key** (it is encrypted by the operating system) |
-   | Model | `gemini-3.8-flash` |
+   | Model | `gemini-3.1-flash-lite` |
    | Where it runs | cloud |
 
 3. Click **Test**, then select Gemini as the active model.
 
-**Want to try Gemini 4 Hydrogen?** Set **Model** to **`gemini-4-hydrogen`** instead. It is also on the free tier, but newer models usually get a smaller free quota, so it may hit its rate or daily limit sooner than `gemini-3.8-flash`. Check its limits in AI Studio. When it is limited, NeuroTabs shows the provider's error: switch the model back to `gemini-3.8-flash` and carry on.
+For a heavier analysis, change **Model** to `gemini-3.8-flash`, then switch back for everyday work.
 
-Gemini is a cloud model: it receives column names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Free-tier prompts may be used by Google to improve its products, and free rate limits are shown in AI Studio. If you reach the limit, `gemini-3.5-flash-lite` is a lighter backup. For fully private use, choose a local model instead.
+Gemini is a cloud model: it receives column names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Free-tier prompts may be used by Google to improve its products, and free rate limits are shown in AI Studio. For fully private use, choose a local model instead.
 
 ### From source
 
