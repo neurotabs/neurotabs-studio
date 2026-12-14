@@ -1017,3 +1017,11 @@ html.theme-switching * { transition: background-color 0.2s ease, border-color 0.
 .datamenu-icon { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: var(--accent-soft, var(--surface-2)); color: var(--accent-2); flex: none; }
 .datamenu-item b { display: block; font-size: 13.5px; font-weight: 600; }
 .datamenu-item small { display: block; font-size: 12px; color: var(--muted); margin-top: 1px; }
+
+/* data picker (chat box) */
+.dpick-btn svg:first-child { color: var(--accent); }
+.dpick-btn { max-width: 300px; }
+.dpick { width: 320px; }
+.dpick-child { padding-left: 26px; }
+.dpick-dim { font-size: 11.5px; color: var(--faint); font-family: var(--mono); }
+.mpick-tag.folder { color: var(--accent-2); background: var(--accent-soft); }

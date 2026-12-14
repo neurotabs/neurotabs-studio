@@ -5,6 +5,7 @@ import { folderGroups, folderKey, resolveScope, singleTables, type Scope } from 
 import { CellView } from '../components/CellView'
 import { ConnectorMenu } from '../components/ConnectorMenu'
 import { ModelPicker } from '../components/ModelPicker'
+import { DataPicker } from '../components/DataPicker'
 import {
   IArrowUp, IBook, IClose, IDownload, IFile, IFolder, IGroups, IPlus, IPulse, IRefresh, IShield, ISpark, IStop, ITable, ITarget
 } from '../components/Icons'
@@ -346,36 +347,7 @@ export function Analyst(p: Props): JSX.Element {
             <div className="composer-bar">
               <ConnectorMenu onManage={p.goConnectors} />
               {p.datasets.length > 0 && (
-                <label className="pill-select">
-                  {scope?.kind === 'folder' ? <IFolder size={13} /> : <ITable size={13} />}
-                  <select value={scope?.key} onChange={(e) => p.setActiveDs(e.target.value)} title="What your questions are about">
-                    {groups.map((g) => (
-                      <optgroup key={g.folder} label={`${g.name} (folder)`}>
-                        <option value={folderKey(g.folder)}>All {g.tables.length} tables</option>
-                        {g.tables.map((t) => (
-                          <option key={t.name} value={t.name}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                    {groups.length > 0 && singles.length > 0 ? (
-                      <optgroup label="Single tables">
-                        {singles.map((t) => (
-                          <option key={t.name} value={t.name}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ) : (
-                      singles.map((t) => (
-                        <option key={t.name} value={t.name}>
-                          {t.name}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </label>
+                <DataPicker scope={scope} groups={groups} singles={singles} setActive={p.setActiveDs} onOpenTable={() => p.onOpenData()} onOpenFolder={p.onOpenFolder} />
               )}
               <ModelPicker settings={p.settings} setSettings={p.setSettings} goProviders={p.goProviders} goModels={p.goModels} />
               <div className="grow" />
