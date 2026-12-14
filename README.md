@@ -79,9 +79,10 @@ No paid AI plan and no local model? Use Google AI Studio's free Gemini tier (no 
 | Model | Use it for |
 |---|---|
 | **`gemini-3.1-flash-lite`** | Daily tasks: profiling a table, Table 1, quick questions and charts. Fast and light on the free limits. |
-| **`gemini-3.8-flash`** | Heavier tasks: prediction models, multi-step analyses and wide tables. Stronger at writing analysis code. |
+| **`gemini-3.5-flash-lite`** | Daily tasks when you want a bit more quality than 3.1 Flash-Lite, still light on the free limits. |
+| **`gemini-3.6-flash`** | Heavier tasks: prediction models, multi-step analyses and wide tables. Stronger at writing analysis code. |
 
-Both have a 1M-token context.
+All three have a 1M-token context.
 
 1. Create a free API key at [aistudio.google.com](https://aistudio.google.com/) (**Get API key → Create API key**).
 2. In NeuroTabs Studio open **Settings → AI models → Add manually → + Custom endpoint** and fill in:
@@ -96,7 +97,7 @@ Both have a 1M-token context.
 
 3. Click **Test**, then select Gemini as the active model.
 
-For a heavier analysis, change **Model** to `gemini-3.8-flash`, then switch back for everyday work.
+For a heavier analysis, change **Model** to `gemini-3.6-flash`, then switch back for everyday work.
 
 Gemini is a cloud model: it receives column names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Free-tier prompts may be used by Google to improve its products, and free rate limits are shown in AI Studio. For fully private use, choose a local model instead.
 
