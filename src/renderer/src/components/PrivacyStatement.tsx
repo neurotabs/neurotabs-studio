@@ -33,6 +33,13 @@ export function PrivacyStatement(): JSX.Element {
         data end.
       </p>
       <p>
+        When you open a folder, the app reads every table inside it in the same way, including subfolders (three levels deep)
+        and every sheet of an Excel workbook, up to 60 tables, 200 MB per file and 500 MB in all. Files that are not tables
+        (documents, images) are ignored, and files that could not be read are listed on the Data page with the reason. Table
+        names come from file and sheet names, so an AI model sees them along with column names: a cloud model sees the names
+        of every table in the folder you selected, but never their rows.
+      </p>
+      <p>
         On loading, the app scans column names and values for possible identifiers (for example names, hospital numbers, phone
         numbers, email addresses, 13-digit national ID numbers and dates). For flagged columns, an AI model receives only the
         column name and type, never any values. The scan helps, but it cannot prove that a table is anonymous.

@@ -1,6 +1,6 @@
 import type {
-  AuditEntry, Session, SessionEvent, SessionMeta, Cell, DatasetProfile, DetectedProvider, ExecResult,
-  ConnectorConfig, ConnectorId, ConnectorInfo, ConnectorsConfig, ProviderConfig, Settings, SetupReport
+  AgentScope, AuditEntry, FolderInfo, FolderLoadResult, Session, SessionEvent, SessionMeta, Cell, DatasetProfile, DetectedProvider, ExecResult,
+  ConnectorConfig, ConnectorId, ConnectorInfo, ConnectorsConfig, ConnectRequest, ProbeRequest, ProbeResult, ProviderConfig, Settings, SetupReport
 } from '@shared/types'
 
 export interface Api {
@@ -10,6 +10,13 @@ export interface Api {
   saveProvider(cfg: Partial<ProviderConfig>, key?: string | null): Promise<Settings>
   removeProvider(id: string): Promise<Settings>
   testProvider(id: string): Promise<Settings>
+  probeProvider(req: ProbeRequest): Promise<ProbeResult>
+  connectProvider(req: ConnectRequest): Promise<Settings>
+  selectModel(id: string, model: string): Promise<Settings>
+  setModelEnabled(id: string, model: string, enabled: boolean): Promise<Settings>
+  setAllModels(id: string, enabled: boolean): Promise<Settings>
+  refreshModels(id: string): Promise<Settings>
+  updateKey(id: string, key: string): Promise<Settings>
   listModels(id: string): Promise<string[]>
   checkDevice(): Promise<SetupReport>
   installPackages(pkgs: string[]): Promise<boolean>
@@ -24,10 +31,13 @@ export interface Api {
   datasets(): Promise<DatasetProfile[]>
   openData(): Promise<DatasetProfile[]>
   loadSample(): Promise<DatasetProfile>
-  runAgent(sessionId: string, q: string): Promise<void>
+  runAgent(sessionId: string, q: string, scope?: AgentScope): Promise<void>
   cancelAgent(sessionId: string): Promise<void>
   onAgentEvent(cb: (e: SessionEvent) => void): () => void
-  loadTable(path: string, name?: string): Promise<DatasetProfile>
+  loadTable(path: string, name?: string, sheet?: string): Promise<DatasetProfile>
+  openFolder(): Promise<FolderLoadResult | null>
+  loadFolder(path: string): Promise<FolderLoadResult>
+  folders(): Promise<FolderInfo[]>
   listSessions(): Promise<SessionMeta[]>
   getSession(id: string): Promise<Session | null>
   saveSession(s: Session): Promise<void>

@@ -7,6 +7,7 @@ columns or aggregate results, following lumi/Model Connectors.md:
   MedGemma  clinical free text -> new columns   (Google HAI-DEF, via a local Ollama/LM Studio server)
   scGPT     single-cell .h5ad -> cell embeddings (Bowang lab, local checkpoint)
   Synapse   table -> synthetic table + quality/privacy scorecard (local CTGAN/TVAE/copula)
+  MLDS      real + synthetic tables -> generator ranking + balanced training set (neurotabs/MLDS)
 
 Configuration (enabled flags, endpoint, checkpoint folder) is pushed in by the app with
 configure(); nothing here reads settings files or contacts a non-local host.
@@ -22,7 +23,7 @@ import numpy as np
 import pandas as pd
 
 CONFIG: dict = {"tabpfn": {"enabled": False}, "medgemma": {"enabled": False}, "scgpt": {"enabled": False},
-                "synapse": {"enabled": False}}
+                "synapse": {"enabled": False}, "mlds": {"enabled": False}}
 
 _LOCAL_HOSTS = {"localhost"}
 NS: dict | None = None  # the notebook namespace, set by the kernel
@@ -361,6 +362,232 @@ def synapse_generate(df: pd.DataFrame, rows: int | None = None, algorithm: str =
     return card
 
 
+# ------------------------------------------------------------------ MLDS
+
+def _load_mlds():
+    """Import synthselector from the connector's folder (or an installed copy)."""
+    import importlib
+    import sys
+    from pathlib import Path
+
+    c = _require("mlds")
+    repo = Path(c.get("repoDir") or "")
+    if c.get("repoDir") and (repo / "synthselector" / "__init__.py").exists() and str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    try:
+        ss = importlib.import_module("synthselector")
+        bus = importlib.import_module("synthselector.balanced_union_sampling")
+    except ImportError as e:
+        raise RuntimeError("MLDS is not set up. Install it or choose its folder in Connectors.") from e
+    return ss, bus.balanced_union_sampling
+
+
+def _mlds_resolve(synthetic) -> dict[str, pd.DataFrame]:
+    """Accept {name: DataFrame}, {name: "variable"}, or a list of notebook variable names."""
+    if isinstance(synthetic, pd.DataFrame):
+        synthetic = {"synthetic": synthetic}
+    if isinstance(synthetic, (list, tuple)):
+        synthetic = {str(v): v for v in synthetic}
+    out: dict[str, pd.DataFrame] = {}
+    for k, v in dict(synthetic).items():
+        if isinstance(v, str):
+            if NS is None or not isinstance(NS.get(v), pd.DataFrame):
+                raise ValueError(f"No DataFrame called `{v}` in the notebook.")
+            v = NS[v]
+        if not isinstance(v, pd.DataFrame):
+            raise ValueError(f"Synthetic dataset {k!r} is not a DataFrame.")
+        out[str(k)] = v
+    if not out:
+        raise ValueError("Give at least one synthetic dataset, e.g. {'CTGAN': syn_ctgan, 'TVAE': syn_tvae}.")
+    return out
+
+
+def mlds_select(real: pd.DataFrame, synthetic, outcome: str, test: pd.DataFrame | None = None, top_k: int = 3,
+                balance: bool = True, density: bool = False, models: list[str] | None = None,
+                weights: tuple[float, float, float] = (0.4, 0.3, 0.3), test_size: float = 0.3, seed: int = 42,
+                name: str = "balanced") -> pd.DataFrame:
+    """Rank synthetic datasets with MLDS and build a balanced training set from the best ones.
+
+    Each synthetic set is added to the real training rows, a panel of classifiers (SVM, KNN, decision
+    tree, random forest, plus LightGBM/XGBoost if installed) is trained, and each is scored on real
+    test rows with F1, AUC and G-Mean (composite 0.4/0.3/0.3). Generators are ranked per classifier
+    and by mean rank, and compared with training on real rows only. With balance=True, Balanced
+    Union Sampling tops up every smaller class to the majority size with an equal share of rows from
+    each top-k generator; the result is saved as `<name>` (columns synthetic and source) and the
+    test rows as `<name>_test`. Only the aggregate ranking is returned.
+    """
+    import time
+
+    ss, balanced_union_sampling = _load_mlds()
+    t0 = time.time()
+    syn_raw = _mlds_resolve(synthetic)
+
+    def clean(df: pd.DataFrame) -> pd.DataFrame:
+        d = df.drop(columns=[c for c in ("synthetic", "source") if c in df.columns]).copy()
+        d.columns = [str(c) for c in d.columns]
+        return d
+
+    real = clean(real)
+    outcome = str(outcome)
+    if outcome not in real.columns:
+        raise ValueError(f"Outcome column {outcome!r} is not in the real table.")
+    drop = [c for c in real.columns if c != outcome and _id_like(real, c)]
+    real = real.drop(columns=drop)
+    real = real[real[outcome].notna()]
+    classes = sorted(real[outcome].unique(), key=str)
+    if len(classes) < 2:
+        raise ValueError("The outcome needs at least two classes.")
+    if len(classes) > 20:
+        raise ValueError(f"{outcome!r} has {len(classes)} distinct values: MLDS ranks generators for classification only.")
+    features = [c for c in real.columns if c != outcome]
+    cols = features + [outcome]
+
+    syn: dict[str, pd.DataFrame] = {}
+    notes: list[str] = []
+    for k, df in syn_raw.items():
+        d = clean(df)
+        missing = [c for c in cols if c not in d.columns]
+        if missing:
+            raise ValueError(f"Synthetic set {k!r} lacks columns {missing[:8]}. It must have the real table's columns.")
+        d = d[cols]
+        bad = ~d[outcome].isin(classes)
+        if bad.any():
+            notes.append(f"{k}: dropped {int(bad.sum())} rows with outcome values not in the real data")
+            d = d[~bad]
+        syn[k] = d
+
+    # real train / test split
+    if test is None:
+        from sklearn.model_selection import train_test_split
+        strat = real[outcome] if real[outcome].value_counts().min() >= 2 else None
+        train, test_df = train_test_split(real, test_size=test_size, random_state=seed, stratify=strat)
+        notes.append(f"No test set given: held out {len(test_df)} of {len(real)} real rows ({test_size:.0%}, stratified). "
+                     "If the synthetic data was generated from all real rows, these test rows were seen by the generator "
+                     "and scores are optimistic; for a clean comparison split first, generate from the train part, and pass test=")
+    else:
+        test_df = clean(test)
+        miss = [c for c in cols if c not in test_df.columns]
+        if miss:
+            raise ValueError(f"Test set lacks columns {miss[:8]}.")
+        test_df = test_df[cols]
+        test_df = test_df[test_df[outcome].isin(classes)]
+        train = real
+    train = train[cols].reset_index(drop=True)
+    test_df = test_df.reset_index(drop=True)
+
+    copies = {k: len(pd.merge(d.drop_duplicates(), test_df.drop_duplicates(), how="inner")) for k, d in syn.items()}
+    for k, n in copies.items():
+        if n:
+            notes.append(f"{k}: {n} synthetic rows are exact copies of test rows (the generator saw the test data)")
+
+    # encode with statistics from the real training rows only
+    cmap = {c: i for i, c in enumerate(classes)}
+
+    def encode(df: pd.DataFrame) -> pd.DataFrame:
+        e = pd.DataFrame(index=df.index)
+        for c in features:
+            s = train[c]
+            if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+                e[c] = pd.to_numeric(df[c], errors="coerce").astype(float).fillna(float(pd.to_numeric(s, errors="coerce").median()))
+            else:
+                cats = {v: i for i, v in enumerate(sorted(s.dropna().astype(str).unique()))}
+                e[c] = df[c].astype(str).map(cats).fillna(-1).astype(float)
+        e[outcome] = df[outcome].map(cmap).astype(int)
+        return e
+
+    tr_e, te_e = encode(train), encode(test_df)
+    syn_e = {k: encode(d) for k, d in syn.items()}
+
+    clfs = ss.get_default_classifiers(seed)
+    if models:
+        unknown = [m for m in models if m not in clfs]
+        if unknown:
+            raise ValueError(f"Unknown models {unknown}. Available: {list(clfs)}")
+        clfs = {m: clfs[m] for m in models}
+    w = {"F1": float(weights[0]), "AUC": float(weights[1]), "GMean": float(weights[2])}
+    ev = ss.SyntheticEvaluator(tr_e, te_e, label_col=outcome, classifiers=clfs, weights=w, random_state=seed)
+    ev.add_many(syn_e)
+    res = ev.run()
+
+    base = pd.DataFrame(ev._evaluate_one(tr_e.iloc[0:0])).T
+    base_score = w["F1"] * base["F1"] + w["AUC"] * base["AUC"] + w["GMean"] * base["GMean"]
+    recs = []
+    for m, df in res.model_dfs.items():
+        for rank, (g, r) in enumerate(df.sort_values("WeightedScore", ascending=False).iterrows(), start=1):
+            recs.append({"gen": g, "model": m, "rank": rank, "score": r["WeightedScore"], "gain": r["WeightedScore"] - base_score[m]})
+    rk = pd.DataFrame(recs)
+    agg = rk.groupby("gen").agg(mean_rank=("rank", "mean"), score=("score", "mean"), gain_vs_real_only=("gain", "mean"),
+                                beats=("gain", lambda g: int((g > 0).sum())), top3=("rank", lambda r: int((r <= 3).sum())))
+    agg = agg.sort_values(["mean_rank", "score"], ascending=[True, False])
+    n_m = len(clfs)
+    top = agg.index[: max(1, int(top_k))].tolist()
+
+    card = pd.DataFrame({
+        "mean rank": agg["mean_rank"].round(2),
+        "composite (F1/AUC/G-Mean)": agg["score"].round(3),
+        "vs real only": agg["gain_vs_real_only"].round(3),
+        "beats real only": [f"{b}/{n_m}" for b in agg["beats"]],
+        "top 3 in": [f"{t}/{n_m}" for t in agg["top3"]],
+    }, index=agg.index)
+    if density:
+        cap = 2000
+        tr_d = tr_e.sample(min(len(tr_e), 5000), random_state=seed)
+        syn_d = {k: d.sample(min(len(d), cap), random_state=seed) for k, d in syn_e.items()}
+        de = ss.DensityEvaluator(tr_d, target_col=outcome, k=5).add_many(syn_d).run().set_index("Generator")
+        card["density"] = de["Density_Score"].reindex(card.index).round(3)
+    card["selected"] = ["yes" if g in top else "" for g in card.index]
+    card.index.name = "generator"
+
+    # Balanced Union Sampling on the original (unencoded) rows
+    bal_msg = ""
+    if balance:
+        counts = train[outcome].value_counts()
+        maj, n_maj = counts.idxmax(), int(counts.max())
+        parts = [train.assign(synthetic=False, source="real")]
+        lines = []
+        for cls, n in counts.items():
+            if cls == maj or n >= n_maj:
+                continue
+            pools = {g: syn[g][syn[g][outcome] == cls].reset_index(drop=True) for g in top}
+            pools = {g: p for g, p in pools.items() if len(p)}
+            if not pools:
+                lines.append(f"class {cls}: no synthetic rows of this class in {top}; left at {n}")
+                continue
+            target = n_maj
+            avail = sum(len(p) for p in pools.values())
+            if avail < n_maj - n:
+                target = n + avail
+                lines.append(f"class {cls}: only {avail} synthetic rows available for {n_maj - n} needed; topped up to {target}, not {n_maj}")
+            r = balanced_union_sampling(train[train[outcome] == cls].reset_index(drop=True), pools, n_majority=target, random_state=seed)
+            parts.append(r.synthetic_sample.rename(columns={"__source_generator__": "source"}).assign(synthetic=True))
+            alloc = ", ".join(f"{g} {k}" for g, k in r.allocation.items())
+            lines.append(f"class {cls}: {n} real + {r.budget} synthetic ({alloc})")
+        bal = pd.concat(parts, ignore_index=True)
+        if NS is not None:
+            NS[name] = bal
+            NS[f"{name}_test"] = test_df
+        bal_msg = (f"\nBalanced training set saved as `{name}` ({int(bal['synthetic'].sum())} synthetic of {len(bal)} rows; "
+                   f"columns synthetic and source mark them). Real test rows saved as `{name}_test`; evaluate models on it.\n  "
+                   + "\n  ".join(lines))
+
+    print(f"MLDS: {len(syn)} synthetic set(s) ranked with {', '.join(clfs)} on {len(train)} real training rows, "
+          f"tested on {len(test_df)} real rows. Selected: {', '.join(top)}. {time.time() - t0:.0f} s."
+          + (f" {len(drop)} identifier column(s) dropped: {', '.join(drop)}." if drop else ""))
+    if len(test_df) < 100:
+        print(f"Small test set ({len(test_df)} rows): treat composite differences under about 0.02 as ties.")
+    for n in notes:
+        print("Note: " + n)
+    if (agg["beats"] == 0).any():
+        print("Generators that never beat real-only training should not be used: "
+              + ", ".join(agg.index[agg["beats"] == 0]))
+    if bal_msg:
+        print(bal_msg)
+        print("Synthetic rows are not extra real sample size: do not pool them with real data to narrow confidence intervals.")
+    from nt_health import SAFE_IDS
+    SAFE_IDS.add(id(card))
+    return card
+
+
 # ------------------------------------------------------------------ status
 
 def status() -> dict:
@@ -373,4 +600,14 @@ def status() -> dict:
         "scanpy": bool(u.find_spec("scanpy")),
         "sdv": bool(u.find_spec("sdv")),
         "yaml": bool(u.find_spec("yaml")),
+        "synthselector": _mlds_available(),
     }
+
+
+def _mlds_available() -> bool:
+    import importlib.util as u
+    from pathlib import Path
+    repo = (CONFIG.get("mlds") or {}).get("repoDir")
+    if repo and (Path(repo) / "synthselector" / "balanced_union_sampling.py").exists():
+        return True
+    return bool(u.find_spec("synthselector"))

@@ -22,29 +22,125 @@ export function scrub(text: string): string {
 const fmt = (x: number | null | undefined): string =>
   x === null || x === undefined ? 'NA' : Math.abs(x) >= 1000 ? x.toFixed(0) : Number(x.toPrecision(4)).toString()
 
-export function schemaContext(profiles: DatasetProfile[], locality: Locality): string {
-  if (!profiles.length) return 'No dataset is loaded yet. Ask the user to open a CSV, Excel or Parquet file.'
-  return profiles
-    .map((p) => {
-      const lines = [`DataFrame \`${p.name}\`: ${p.rows} rows x ${p.cols} columns, ${p.duplicateRows} duplicate rows.`]
+function columnLine(c: DatasetProfile['columns'][number], locality: Locality): string {
+  let line = `- ${c.name} (${c.kind}, ${c.dtype}), missing ${c.missingPct}%, ${c.unique} unique`
+  if (c.piiFlags.length) {
+    line += `. SENSITIVE (${c.piiFlags.join('; ')}): never print its values`
+  } else if (c.stats) {
+    const s = c.stats
+    line += `, mean ${fmt(s.mean)}, sd ${fmt(s.std)}, min ${fmt(s.min)}, q25 ${fmt(s.q25)}, median ${fmt(s.median)}, q75 ${fmt(s.q75)}, max ${fmt(s.max)}`
+  } else if (c.top && (locality === 'local' || c.unique <= 12)) {
+    line += `, values: ${c.top.map((t) => `${t.value}=${t.count}`).join(', ')}`
+  }
+  return line
+}
+
+function tableContext(p: DatasetProfile, locality: Locality, maxChars: number): string {
+  const head = `DataFrame \`${p.name}\`: ${p.rows} rows x ${p.cols} columns, ${p.duplicateRows} duplicate rows.`
+  const tail: string[] = []
+  if (p.outcomes?.length) tail.push(`Likely outcome columns: ${p.outcomes.join(', ')}`)
+  if (p.groups?.length) tail.push(`Likely grouping columns: ${p.groups.join(', ')}`)
+  if (p.warnings.length) tail.push(`Data-quality notes: ${p.warnings.slice(0, 8).join('; ')}${p.warnings.length > 8 ? '; …' : ''}`)
+  const full = [head, ...p.columns.map((c) => columnLine(c, locality)), ...tail].join('\n')
+  if (full.length <= maxChars) return full
+
+  // Wide table: describe the most useful columns in detail, summarise the rest.
+  const key = new Set([...(p.outcomes ?? []), ...(p.groups ?? [])])
+  const rank = (c: DatasetProfile['columns'][number]): number =>
+    c.piiFlags.length ? 0 : key.has(c.name) ? 1 : c.kind !== 'numeric' ? 2 : 3
+  const ordered = [...p.columns].sort((a, b) => rank(a) - rank(b))
+  const fixed = head.length + tail.join('\n').length + 400
+  const detailed: string[] = []
+  let used = fixed
+  let n = 0
+  for (const c of ordered) {
+    const line = columnLine(c, locality)
+    if (used + line.length + 1 > maxChars * 0.7 && n >= 3) break
+    detailed.push(line)
+    used += line.length + 1
+    n++
+  }
+  const rest = ordered.slice(n)
+  const kinds = rest.reduce<Record<string, number>>((m, c) => ((m[c.kind] = (m[c.kind] ?? 0) + 1), m), {})
+  const room = Math.max(200, maxChars - used - 250)
+  let names = ''
+  for (const c of rest) {
+    if (names.length + c.name.length + 2 > room) {
+      names += ', …'
+      break
+    }
+    names += (names ? ', ' : '') + c.name
+  }
+  const summary =
+    `- … ${rest.length} more columns not described here (${Object.entries(kinds).map(([k, v]) => `${v} ${k}`).join(', ')}). ` +
+    `Names: ${names}. Explore them in code (for example ${p.name}.describe() or ${p.name}.columns) and print only aggregates.`
+  return [head, ...detailed, summary, ...tail].join('\n')
+}
+
+/** Column names that appear in several tables: the likely keys that link them. */
+function sharedColumns(profiles: DatasetProfile[]): string[] {
+  const where = new Map<string, { name: string; tables: string[] }>()
+  for (const p of profiles) {
+    for (const c of p.columns) {
+      const k = c.name.trim().toLowerCase()
+      const e = where.get(k) ?? { name: c.name, tables: [] }
+      e.tables.push(p.name)
+      where.set(k, e)
+    }
+  }
+  return [...where.values()]
+    .filter((e) => e.tables.length >= 2)
+    .sort((a, b) => b.tables.length - a.tables.length)
+    .slice(0, 8)
+    .map((e) => `${e.name} (${e.tables.slice(0, 4).join(', ')}${e.tables.length > 4 ? ', …' : ''})`)
+}
+
+/** One line per table, for folders with too many tables to describe column by column. */
+function indexContext(profiles: DatasetProfile[], maxChars: number): string {
+  const shared = sharedColumns(profiles)
+  const linkText = shared.length ? `Columns that appear in several tables (possible keys): ${shared.join('; ')}.` : ''
+  const hint = 'Explore any table in code (for example df.describe(), nt.missing_report(df)) and print only aggregates.'
+  const reserve = linkText.length + hint.length + 120
+  const per = Math.max(0, Math.floor((maxChars - reserve) / profiles.length))
+  const lines: string[] = []
+  let used = 0
+  for (const p of profiles) {
+    const ident = p.columns.filter((c) => c.piiFlags.length).map((c) => c.name)
+    const idText = ident.length ? `; identifying columns, never print their values: ${ident.slice(0, 6).join(', ')}` : ''
+    const head = `- ${p.name} (${p.rows} rows x ${p.cols} cols)`
+    let line = head
+    const room = per - head.length - idText.length - 14
+    if (room > 20) {
+      const names: string[] = []
+      let len = 0
       for (const c of p.columns) {
-        let line = `- ${c.name} (${c.kind}, ${c.dtype}), missing ${c.missingPct}%, ${c.unique} unique`
-        if (c.piiFlags.length) {
-          line += `. SENSITIVE (${c.piiFlags.join('; ')}): never print its values`
-        } else if (c.stats) {
-          const s = c.stats
-          line += `, mean ${fmt(s.mean)}, sd ${fmt(s.std)}, min ${fmt(s.min)}, q25 ${fmt(s.q25)}, median ${fmt(s.median)}, q75 ${fmt(s.q75)}, max ${fmt(s.max)}`
-        } else if (c.top && (locality === 'local' || c.unique <= 12)) {
-          line += `, values: ${c.top.map((t) => `${t.value}=${t.count}`).join(', ')}`
-        }
-        lines.push(line)
+        if (len + c.name.length + 2 > room) break
+        names.push(c.name)
+        len += c.name.length + 2
       }
-      if (p.outcomes?.length) lines.push(`Likely outcome columns: ${p.outcomes.join(', ')}`)
-      if (p.groups?.length) lines.push(`Likely grouping columns: ${p.groups.join(', ')}`)
-      if (p.warnings.length) lines.push(`Data-quality notes: ${p.warnings.join('; ')}`)
-      return lines.join('\n')
-    })
-    .join('\n\n')
+      line += `: ${names.join(', ')}${names.length < p.cols ? `, … (+${p.cols - names.length})` : ''}`
+    }
+    line += idText
+    if (used + line.length + 1 > maxChars - reserve && lines.length >= 1) break
+    lines.push(line)
+    used += line.length + 1
+  }
+  const more = profiles.length - lines.length
+  if (more > 0) lines.push(`- … ${more} more table${more === 1 ? '' : 's'} not listed here. Call nt.tables() to list every table.`)
+  return [`${profiles.length} tables:`, ...lines, linkText, hint].filter(Boolean).join('\n')
+}
+
+/**
+ * Table descriptions for the AI. One table, or a few, get a column-by-column description; wide tables
+ * are summarised, and folders with many tables get one line per table so the prompt stays small.
+ */
+export function schemaContext(profiles: DatasetProfile[], locality: Locality, maxChars = Infinity, folderName?: string): string {
+  if (!profiles.length) return 'No dataset is loaded yet. Ask the user to open a CSV, Excel or Parquet file, or a folder of them.'
+  const header = folderName ? `Folder \`${folderName}\`: ${profiles.length} table${profiles.length === 1 ? '' : 's'}.\n` : ''
+  if (profiles.length === 1) return header + tableContext(profiles[0], locality, maxChars - header.length)
+  const share = Math.floor((maxChars - header.length) / profiles.length)
+  if (share >= 1200) return header + profiles.map((p) => tableContext(p, locality, share)).join('\n\n')
+  return header + indexContext(profiles, maxChars - header.length)
 }
 
 /** Code that is likely to print row-level data. In cloud mode its text output is withheld. */

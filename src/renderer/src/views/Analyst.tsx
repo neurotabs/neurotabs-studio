@@ -1,10 +1,12 @@
 import { Dispatch, SetStateAction, useEffect, useMemo, useRef, useState } from 'react'
-import type { Cell, ChatItem, DatasetProfile, Settings } from '@shared/types'
+import type { Cell, ChatItem, DatasetProfile, FolderInfo, Settings } from '@shared/types'
 import { uid } from '../api'
+import { folderGroups, folderKey, resolveScope, singleTables, type Scope } from '../scope'
 import { CellView } from '../components/CellView'
 import { ConnectorMenu } from '../components/ConnectorMenu'
+import { ModelPicker } from '../components/ModelPicker'
 import {
-  IArrowUp, IBook, IClose, ICloud, IDownload, IFile, IGroups, ILock, IPlus, IPulse, IRefresh, IShield, ISpark, IStop, ITable, ITarget
+  IArrowUp, IBook, IClose, IDownload, IFile, IFolder, IGroups, IPlus, IPulse, IRefresh, IShield, ISpark, IStop, ITable, ITarget
 } from '../components/Icons'
 import { Markdown } from '../components/Markdown'
 import { ReceiptChip } from '../components/ReceiptChip'
@@ -24,10 +26,14 @@ interface Props {
   onAsk: (q: string) => void
   onRunCell: (id: string, source: string) => void
   onOpenData: (sample?: boolean) => void
+  onOpenFolder: () => void
+  folders: FolderInfo[]
   onCancel: () => void
   onRestartKernel: () => void
   onExport: () => void
   goProviders: () => void
+  goModels: () => void
+  setSettings: (s: Settings) => void
   goStatement: () => void
   goConnectors: () => void
 }
@@ -41,7 +47,31 @@ interface Workflow {
   soon?: boolean
 }
 
-function workflows(d?: DatasetProfile): Workflow[] {
+const LUMI_TILES: Workflow[] = [
+  { key: 'augment', title: 'Augment cohort', sub: 'More patients like a rare subgroup', Icon: ISpark, soon: true },
+  { key: 'simulate', title: 'Simulate patients', sub: 'Virtual cohort for in silico experiments', Icon: ISpark, soon: true }
+]
+
+function workflows(scope: Scope | null): Workflow[] {
+  if (scope?.kind === 'folder') {
+    const f = scope.label
+    return [
+      {
+        key: 'explore', title: "What's in this folder?", sub: 'Every table: size, contents and how they connect', Icon: IFolder,
+        prompt: `Give me an overview of the folder ${f}: for each table say what it seems to hold (rows, columns, main variables), which tables link to each other and through which columns, and any data-quality problems.`
+      },
+      {
+        key: 'quality', title: 'Data quality, table by table', sub: 'Missing values, duplicates, odd values', Icon: IPulse,
+        prompt: `Check data quality in every table of ${f}: missing values, duplicate rows, implausible values and inconsistent codes. Summarise table by table.`
+      },
+      {
+        key: 'link', title: 'Link the tables', sub: 'Find the keys and test the joins', Icon: IGroups,
+        prompt: `Use nt.links() to find the columns that link the tables in ${f}. Check that the joins work (how many rows match, duplicated keys) and tell me which tables can be combined into one table for analysis.`
+      },
+      ...LUMI_TILES
+    ]
+  }
+  const d: DatasetProfile | undefined = scope?.tables[0]
   const ds = d?.name ?? 'the table'
   const outcome = d?.outcomes[0]
   const group = d?.groups[0] ?? outcome
@@ -64,8 +94,7 @@ function workflows(d?: DatasetProfile): Workflow[] {
       key: 'predict', title: 'Predict an outcome', sub: outcome ? `Model ${outcome}, discrimination & calibration` : 'Discrimination & calibration', Icon: ITarget,
       prompt: `Predict ${outcome ?? 'the main outcome'} in ${ds}. Compare logistic regression with gradient boosting and report AUROC with 95% CI and calibration. Is the model trustworthy at this sample size?`
     },
-    { key: 'augment', title: 'Augment cohort', sub: 'More patients like a rare subgroup', Icon: ISpark, soon: true },
-    { key: 'simulate', title: 'Simulate patients', sub: 'Virtual cohort for in silico experiments', Icon: ISpark, soon: true }
+    ...LUMI_TILES
   ]
 }
 
@@ -84,8 +113,11 @@ export function Analyst(p: Props): JSX.Element {
   const input = useRef<HTMLTextAreaElement>(null)
   const provider = p.settings.providers.find((x) => x.id === p.settings.activeProviderId)
   const busy = p.status !== null
-  const ds = p.datasets.find((d) => d.name === p.activeDs) ?? p.datasets[0]
-  const flows = useMemo(() => workflows(ds), [ds])
+  const scope = useMemo(() => resolveScope(p.datasets, p.activeDs, p.folders), [p.datasets, p.activeDs, p.folders])
+  const ds = scope?.kind === 'table' ? scope.tables[0] : undefined // the table, when one table is selected
+  const groups = useMemo(() => folderGroups(p.datasets, p.folders), [p.datasets, p.folders])
+  const singles = useMemo(() => singleTables(p.datasets), [p.datasets])
+  const flows = useMemo(() => workflows(scope), [scope])
   const cellIndex = useMemo(() => new Map(p.cells.map((c, i) => [c.id, i])), [p.cells])
 
   // Follow the conversation while the user is near the bottom.
@@ -163,16 +195,19 @@ export function Analyst(p: Props): JSX.Element {
                   Works with any table · Specialised in <b>health & biomedical data</b> with Lumi
                 </div>
 
-                {!ds ? (
+                {!scope ? (
                   <div className="drop">
                     <div className="drop-icon">
                       <IFile size={22} />
                     </div>
-                    <div className="drop-title">Open a table to begin</div>
-                    <div className="drop-sub">CSV, Excel or Parquet. Read in place, never uploaded.</div>
+                    <div className="drop-title">Open a table or a folder to begin</div>
+                    <div className="drop-sub">CSV, Excel or Parquet. A folder opens every table inside it. Read in place, never uploaded.</div>
                     <div className="row center">
                       <button className="btn primary" onClick={() => p.onOpenData()}>
                         Open a table
+                      </button>
+                      <button className="btn primary" onClick={() => p.onOpenFolder()}>
+                        Open a folder
                       </button>
                       <button className="btn" onClick={() => p.onOpenData(true)}>
                         Try the demo cohort
@@ -181,19 +216,33 @@ export function Analyst(p: Props): JSX.Element {
                   </div>
                 ) : (
                   <div className="ds-card">
-                    <div className="ds-card-icon">
-                      <ITable size={18} />
-                    </div>
+                    <div className="ds-card-icon">{scope.kind === 'folder' ? <IFolder size={18} /> : <ITable size={18} />}</div>
                     <div className="grow">
-                      <div className="ds-card-name">{ds.name}</div>
+                      <div className="ds-card-name">{scope.label}</div>
                       <div className="ds-card-sub">
-                        {ds.rows.toLocaleString()} rows · {ds.cols} columns
-                        {ds.outcomes[0] ? ` · outcome? ${ds.outcomes[0]}` : ''}
-                        {ds.columns.some((c) => c.piiFlags.length) ? ` · ${ds.columns.filter((c) => c.piiFlags.length).length} identifying column(s) kept local` : ''}
+                        {scope.kind === 'folder' ? (
+                          <>
+                            {scope.tables.length} tables · {scope.tables.reduce((n, t) => n + t.rows, 0).toLocaleString()} rows in total ·{' '}
+                            {scope.tables.slice(0, 4).map((t) => t.name).join(', ')}
+                            {scope.tables.length > 4 ? ` and ${scope.tables.length - 4} more` : ''}
+                            {scope.group?.info?.skipped.length ? ` · ${scope.group.info.skipped.length} file(s) not loaded (see Data)` : ''}
+                          </>
+                        ) : (
+                          ds && (
+                            <>
+                              {ds.rows.toLocaleString()} rows · {ds.cols} columns
+                              {ds.outcomes[0] ? ` · outcome? ${ds.outcomes[0]}` : ''}
+                              {ds.columns.some((c) => c.piiFlags.length) ? ` · ${ds.columns.filter((c) => c.piiFlags.length).length} identifying column(s) kept local` : ''}
+                            </>
+                          )
+                        )}
                       </div>
                     </div>
                     <button className="btn ghost sm" onClick={() => p.onOpenData()}>
-                      <IPlus size={13} /> Another table
+                      <IPlus size={13} /> Table
+                    </button>
+                    <button className="btn ghost sm" onClick={() => p.onOpenFolder()}>
+                      <IPlus size={13} /> Folder
                     </button>
                   </div>
                 )}
@@ -204,7 +253,7 @@ export function Analyst(p: Props): JSX.Element {
                       key={f.key}
                       className={`flow ${f.soon ? 'soon-flow' : ''}`}
                       style={{ animationDelay: `${60 + i * 35}ms` }}
-                      disabled={f.soon || !ds || !provider || busy}
+                      disabled={f.soon || !scope || !provider || busy}
                       onClick={() => f.prompt && send(f.prompt)}
                       title={f.soon ? 'Runs on the Lumi model, still in research' : f.prompt}
                     >
@@ -284,7 +333,7 @@ export function Analyst(p: Props): JSX.Element {
             <textarea
               ref={input}
               rows={1}
-              placeholder={!provider ? 'Choose an AI model to start…' : ds ? `Ask about ${ds.name}…` : 'Open a table, then ask about it…'}
+              placeholder={!provider ? 'Choose an AI model to start…' : scope ? (scope.kind === 'folder' ? `Ask about the ${scope.label} folder…` : `Ask about ${scope.label}…`) : 'Open a table or a folder, then ask about it…'}
               value={q}
               onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => {
@@ -298,23 +347,37 @@ export function Analyst(p: Props): JSX.Element {
               <ConnectorMenu onManage={p.goConnectors} />
               {p.datasets.length > 0 && (
                 <label className="pill-select">
-                  <ITable size={13} />
-                  <select value={ds?.name} onChange={(e) => p.setActiveDs(e.target.value)}>
-                    {p.datasets.map((d) => (
-                      <option key={d.name} value={d.name}>
-                        {d.name}
-                      </option>
+                  {scope?.kind === 'folder' ? <IFolder size={13} /> : <ITable size={13} />}
+                  <select value={scope?.key} onChange={(e) => p.setActiveDs(e.target.value)} title="What your questions are about">
+                    {groups.map((g) => (
+                      <optgroup key={g.folder} label={`${g.name} (folder)`}>
+                        <option value={folderKey(g.folder)}>All {g.tables.length} tables</option>
+                        {g.tables.map((t) => (
+                          <option key={t.name} value={t.name}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
+                    {groups.length > 0 && singles.length > 0 ? (
+                      <optgroup label="Single tables">
+                        {singles.map((t) => (
+                          <option key={t.name} value={t.name}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : (
+                      singles.map((t) => (
+                        <option key={t.name} value={t.name}>
+                          {t.name}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </label>
               )}
-              {provider && (
-                <button type="button" className={`pill-model ${provider.locality}`} onClick={p.goProviders} title="Change model">
-                  {provider.locality === 'local' ? <ILock size={12} /> : <ICloud size={12} />}
-                  {provider.name}
-                  <span className="pill-note">{provider.locality === 'local' ? 'local' : 'aggregates only'}</span>
-                </button>
-              )}
+              <ModelPicker settings={p.settings} setSettings={p.setSettings} goProviders={p.goProviders} goModels={p.goModels} />
               <div className="grow" />
               {busy ? (
                 <button type="button" className="send stop" onClick={p.onCancel} title="Stop">

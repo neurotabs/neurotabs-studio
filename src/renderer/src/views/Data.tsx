@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import type { ColumnProfile, DatasetProfile } from '@shared/types'
+import type { ColumnProfile, DatasetProfile, FolderInfo } from '@shared/types'
+import { IFolder } from '../components/Icons'
+import { baseName, folderGroups } from '../scope'
 
 const fmt = (x?: number | null): string =>
   x === null || x === undefined ? '–' : Math.abs(x) >= 1000 ? x.toFixed(0) : Number(x.toPrecision(3)).toString()
@@ -24,9 +26,18 @@ function Bar({ c, rows }: { c: ColumnProfile; rows: number }): JSX.Element | nul
   )
 }
 
-export function DataView({ datasets, onOpen }: { datasets: DatasetProfile[]; onOpen: (sample?: boolean) => void }): JSX.Element {
+interface Props {
+  datasets: DatasetProfile[]
+  folders: FolderInfo[]
+  onOpen: (sample?: boolean) => void
+  onOpenFolder: () => void
+  loading: string | null
+}
+
+export function DataView({ datasets, folders, onOpen, onOpenFolder, loading }: Props): JSX.Element {
   const [sel, setSel] = useState(0)
   const d = datasets[Math.min(sel, datasets.length - 1)]
+  const groups = folderGroups(datasets, folders)
 
   return (
     <div className="page">
@@ -40,12 +51,52 @@ export function DataView({ datasets, onOpen }: { datasets: DatasetProfile[]; onO
         </div>
         <div className="row">
           <button onClick={() => onOpen(true)}>Load demo cohort</button>
+          <button onClick={onOpenFolder}>Open a folder…</button>
           <button className="primary" onClick={() => onOpen()}>
             Open a table…
           </button>
         </div>
       </div>
-      {!d && <div className="empty">No dataset loaded.</div>}
+      {loading && (
+        <div className="callout">
+          <span className="spinner sm" /> {loading}
+        </div>
+      )}
+      {groups.map((g) => {
+        const skipped = g.info?.skipped ?? []
+        const ignored = Object.entries(g.info?.ignored ?? {})
+        return (
+          <div key={g.folder} className="folder-card">
+            <div className="folder-head">
+              <IFolder size={16} />
+              <b>{g.name}</b>
+              <span className="muted small">
+                {g.tables.length} table{g.tables.length === 1 ? '' : 's'} · {g.tables.reduce((n, t) => n + t.rows, 0).toLocaleString()} rows
+              </span>
+              <span className="muted small path">{g.folder}</span>
+            </div>
+            {(skipped.length > 0 || ignored.length > 0 || g.info?.limitHit) && (
+              <details className="folder-skips">
+                <summary>
+                  {skipped.length > 0 ? `${skipped.length} file${skipped.length === 1 ? '' : 's'} not loaded` : 'Other files ignored'}
+                  {g.info?.limitHit ? ' · limit reached (60 tables, 200 MB per file, 500 MB in all)' : ''}
+                </summary>
+                {skipped.length > 0 && (
+                  <ul>
+                    {skipped.map((x) => (
+                      <li key={x.file}>
+                        <code>{x.file}</code> <span className="muted">{x.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {ignored.length > 0 && <div className="muted small">Not tables, so ignored: {ignored.map(([ext, c]) => `${c} ${ext}`).join(', ')}</div>}
+              </details>
+            )}
+          </div>
+        )
+      })}
+      {!d && !loading && <div className="empty">Nothing open yet. Open a table, or a folder of tables.</div>}
       {d && (
         <>
           <div className="tabs">
@@ -85,7 +136,10 @@ export function DataView({ datasets, onOpen }: { datasets: DatasetProfile[]; onO
               <b>Data quality:</b> {d.warnings.join(' · ')}
             </div>
           )}
-          <div className="muted small path">{d.path}</div>
+          <div className="muted small path">
+            {d.folder && d.file ? `${baseName(d.folder)} › ${d.file}` : d.path}
+            {d.sheet ? ` [${d.sheet}]` : ''}
+          </div>
           <div className="col-grid">
             {d.columns.map((c) => (
               <div key={c.name} className={`col-card ${c.piiFlags.length ? 'pii' : ''}`}>

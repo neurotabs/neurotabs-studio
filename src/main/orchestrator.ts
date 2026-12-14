@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
-import type { AgentEvent, Cell, ProviderConfig, Receipt } from '../shared/types'
+import { effectiveLocality } from '../shared/catalog'
+import type { AgentEvent, AgentScope, Cell, ProviderConfig, Receipt } from '../shared/types'
 import { audit } from './audit'
 import { connectorPrompt } from './connectors'
 import { kernel } from './kernel'
@@ -29,7 +30,16 @@ export function isRunning(sessionId: string): boolean {
   return controllers.has(sessionId)
 }
 
-function systemPrompt(schema: string, locality: 'local' | 'cloud'): string {
+/** What the question is about, in words the AI follows. */
+function scopeNote(scope?: AgentScope): string | undefined {
+  if (!scope) return undefined
+  const rule = 'Do not mention, compare with or use any other table, earlier dataset or earlier results, unless the user names that other table in their message.'
+  return scope.kind === 'folder'
+    ? `The user selected the folder \`${scope.label}\`, which holds ${scope.tables.length} table${scope.tables.length === 1 ? '' : 's'}. Work with the tables of this folder, and use nt.links() to see how they connect. ${rule}`
+    : `The user selected the table \`${scope.label}\`. Work only with it. ${rule}`
+}
+
+function systemPrompt(schema: string, locality: 'local' | 'cloud', selected?: string): string {
   return `You are NeuroTabs Analyst, a careful data scientist inside NeuroTabs Studio, a private, local-first data analyst. You analyse any tabular data (research, survey, business, operations, finance, education and more). Your speciality is health and biomedical data (cohorts, EHR extracts, registries, trials, lab panels, omics summaries), where you work like a biostatistician.
 
 How you work
@@ -41,11 +51,12 @@ How you work
   - nt.plausibility(df): range checks for recognised clinical columns (vitals, labs, BMI, age), diastolic < systolic, duplicates
   - nt.predict(df, outcome, features=None): logistic regression vs gradient boosting; AUROC with bootstrap 95% CI, CV AUROC, AUPRC, Brier, ROC and calibration plots; warns on events per variable
   - nt.outcome_candidates(df), nt.group_candidates(df)
+  - nt.tables(): every table loaded (name, rows, columns, file). nt.links(): columns that link two tables (shared key, how they relate, how many values match)
   End a block with the returned DataFrame as the last expression so the user sees it as a table. scipy and scikit-learn are available.
 ${connectorPrompt()}
 
 Data
-${schema}
+${selected ? `${selected}\n\n` : ''}${schema}
 
 Analysis standards (all data)
 - The data is private. Report n and denominators. Never print individual rows, identifiers or free text. Report counts from 1 to 4 as "<5".
@@ -53,18 +64,20 @@ Analysis standards (all data)
 - State missing data and how it was handled; do not silently drop rows.
 - For prediction: hold-out test set, compare with a simple baseline, report performance with confidence intervals and calibration, and flag class imbalance and small samples.
 - Associations are not causes. Name likely confounders. Use the vocabulary of the data's own field.
-- Never invent or write synthetic rows yourself. If the Synapse connector is listed above, use nt.synapse_generate for synthetic data and report its scorecard; otherwise say data augmentation and simulation belong to the Lumi model in Lumi Lab (coming soon).
+- Never invent or write synthetic rows yourself. If the Synapse connector is listed above, use nt.synapse_generate for synthetic data and report its scorecard (and, if MLDS is listed, nt.mlds_select to compare generators and build a balanced training set); otherwise say data augmentation and simulation belong to the Lumi model in Lumi Lab (coming soon).
 
 When the data is health or biomedical (your speciality)
 - Think like a biostatistician: Table 1 conventions, labs are often log-normal, missingness is often informative (MAR/MNAR), outcomes are often rare.
 - Flag fewer than 10 events per variable. Follow TRIPOD in spirit for prediction models and STROBE for observational comparisons.
 - Do not diagnose or give treatment advice; results are for research, not clinical decisions.
 
-Final answer format
-- Start with the direct answer in one sentence.
-- Then "Key findings": 3 to 6 bullets with numbers.
-- Then "Caveats": 1 to 3 bullets (sample size, missingness, confounding, multiple testing).
-- Plain language an expert in the data's field understands. No headings beyond those two.`
+How to answer
+- Write like a thoughtful colleague talking to the user, not a report template. Do not use fixed headings such as "Key findings" or "Caveats".
+- Open with the direct answer to the question, with the key numbers.
+- Match the length to the question: a quick question gets a short reply of a sentence or two; a full analysis can use a few paragraphs, and bullets or a small table only when they make the numbers easier to read.
+- Mention a limitation only when it changes how the result should be read (for example a small sample, heavy missingness, likely confounding or many comparisons), and say it in the flow of the answer. Skip routine disclaimers.
+- If a natural next step would help, suggest it in one short sentence.
+- Plain language an expert in the data's field understands.`
 }
 
 const CODE_RE = /```(?:python|py)?[ \t]*\r?\n([\s\S]*?)```/i
@@ -82,9 +95,31 @@ function makeReceipt(p: ProviderConfig, messages: ChatMsg[], withheld: string[])
   }
 }
 
-export async function runAgent(sessionId: string, question: string, hooks: AgentHooks): Promise<void> {
+/** Newest turns first until the budget is used; older code results are shortened before they are dropped. */
+function fitHistory(history: ChatMsg[], budget: number): ChatMsg[] {
+  const out: ChatMsg[] = []
+  let used = 0
+  for (let i = history.length - 1; i >= 0; i--) {
+    let m = history[i]
+    const isLatest = i === history.length - 1
+    if (!isLatest && m.role === 'user' && m.content.startsWith('Result of your code') && m.content.length > 700) {
+      m = { ...m, content: m.content.slice(0, 600) + '\n[earlier result shortened to fit the model]' }
+    }
+    if (!isLatest && used + m.content.length > budget) break
+    if (isLatest && m.content.length > budget) m = { ...m, content: m.content.slice(0, Math.max(500, budget)) + '\n[shortened to fit the model]' }
+    out.unshift(m)
+    used += m.content.length
+  }
+  // Start on a user turn so the conversation reads correctly.
+  while (out.length > 1 && out[0].role !== 'user') out.shift()
+  return out
+}
+
+export async function runAgent(sessionId: string, question: string, scope: AgentScope | undefined, hooks: AgentHooks): Promise<void> {
   const settings = loadSettings()
-  const provider = settings.providers.find((p) => p.id === settings.activeProviderId)
+  const saved = settings.providers.find((p) => p.id === settings.activeProviderId)
+  // From here on, locality is where this model's requests really go (an Ollama "…:cloud" model is cloud).
+  const provider: ProviderConfig | undefined = saved && { ...saved, locality: effectiveLocality(saved, saved.model) }
   if (!provider) {
     hooks.emit({ type: 'error', message: 'No AI model selected yet. Add one in Providers.' })
     return hooks.emit({ type: 'done' })
@@ -102,20 +137,51 @@ export async function runAgent(sessionId: string, question: string, hooks: Agent
   const controller = new AbortController()
   controllers.set(sessionId, controller)
   const signal = controller.signal
-  const history = loadLlmHistory(sessionId)
+  const stored = loadLlmHistory(sessionId)
+  let history: ChatMsg[] = stored.messages
+  let scopeKey: string | undefined = scope?.key
   const withheldThisRun: string[] = []
   let lastMessages: ChatMsg[] = []
   try {
     hooks.emit({ type: 'status', text: 'Reading your tables' })
-    const profiles = await kernel.datasets()
-    const system: ChatMsg = { role: 'system', content: systemPrompt(schemaContext(profiles, provider.locality), provider.locality) }
+    const all = await kernel.datasets()
+    // Only the selected table (or the tables of the selected folder) is described. Another loaded table
+    // is added only if the user names it in this message.
+    const inScope = scope ? all.filter((p) => scope.tables.includes(p.name)) : all.slice(0, 1)
+    const label = scope?.label ?? inScope[0]?.name
+    scopeKey = scope?.key ?? inScope[0]?.name
+    const asked = question.toLowerCase()
+    const named = inScope.length ? all.filter((p) => !inScope.includes(p) && asked.includes(p.name.toLowerCase())) : []
+    const profiles = [...inScope, ...named]
+    if (inScope.length && stored.dataset && stored.dataset !== scopeKey && history.length) {
+      history = [] // the earlier conversation was about something else
+      hooks.emit({ type: 'note', text: `Now analysing ${label}. The AI starts fresh on ${scope?.kind === 'folder' ? 'this folder' : 'this table'}.` })
+    }
+    const note = scopeNote(scope ?? (label ? { key: label, label, kind: 'table', tables: [label] } : undefined))
+    // Fit everything to the model's context window (about 3 characters per token, with room for the reply).
+    const ctxTokens = provider.locality === 'local' ? 4096 : 128000
+    const budget = Math.floor((ctxTokens - Math.min(1024, Math.floor(ctxTokens / 4))) * 3)
+    const base = systemPrompt('', provider.locality, note).length
+    // Never send more than about 10K tokens of table description, even to models with huge contexts.
+    const schemaBudget = Math.min(30000, Math.max(800, Math.floor(budget * 0.85) - base - 1200))
+    const schema = inScope.length
+      ? schemaContext(profiles, provider.locality, schemaBudget, scope?.kind === 'folder' ? scope.label : undefined)
+      : scope
+        ? `The selected ${scope.kind} \`${scope.label}\` is not loaded in memory. Ask the user to open it again.`
+        : schemaContext([], provider.locality)
+    const system: ChatMsg = { role: 'system', content: systemPrompt(schema, provider.locality, note) }
+    if (system.content.length > budget) {
+      throw new Error(
+        `The instructions and table summary do not fit this model's context (${ctxTokens.toLocaleString()} tokens). Close some tables, or use a model with a larger context.`
+      )
+    }
     history.push({ role: 'user', content: question })
 
     for (let step = 0; step < settings.maxAgentSteps; step++) {
       if (signal.aborted) throw new Error('Stopped.')
       hooks.emit({ type: 'status', text: step ? 'Reading the result' : 'Thinking' })
-      lastMessages = [system, ...history]
-      audit({ kind: 'llm-request', provider: provider.name, locality: provider.locality, detail: { model: provider.model, messages: lastMessages } })
+      lastMessages = [system, ...fitHistory(history, budget - system.content.length)]
+      audit({ kind: 'llm-request', provider: provider.name, locality: provider.locality, detail: { model: provider.model, dataset: scopeKey, messages: lastMessages } })
 
       const id = randomUUID()
       hooks.emit({ type: 'text-start', id })
@@ -147,7 +213,7 @@ export async function runAgent(sessionId: string, question: string, hooks: Agent
     hooks.emit({ type: 'error', message: signal.aborted ? 'Stopped.' : (e?.message ?? String(e)) })
   } finally {
     if (lastMessages.length) hooks.emit({ type: 'receipt', receipt: makeReceipt(provider, lastMessages, [...new Set(withheldThisRun)]) })
-    saveLlmHistory(sessionId, history)
+    saveLlmHistory(sessionId, history, scopeKey)
     controllers.delete(sessionId)
     hooks.emit({ type: 'done' })
   }

@@ -13,8 +13,41 @@ export interface ProviderConfig {
   command?: string
   model?: string
   locality: Locality
+  /** Which catalog entry this provider was connected from (see shared/catalog.ts). */
+  catalogId?: string
+  /** Models known for this provider, and whether each shows in the model picker. */
+  models?: ModelEntry[]
   hasKey?: boolean
   lastTest?: ProviderTestResult
+}
+
+export interface ModelEntry {
+  id: string
+  enabled: boolean
+}
+
+/** Result of checking a provider (key, server or CLI) before it is saved. */
+export interface ProbeResult {
+  ok: boolean
+  models: string[]
+  kind?: 'not-running' | 'bad-key' | 'not-installed' | 'not-signed-in' | 'error'
+  error?: string
+}
+
+export interface ProbeRequest {
+  catalogId: string
+  baseUrl?: string
+  apiKey?: string
+  /** Probe an already connected provider with its saved key. */
+  providerId?: string
+}
+
+export interface ConnectRequest {
+  catalogId: string
+  name?: string
+  baseUrl?: string
+  apiKey?: string
+  models: ModelEntry[]
 }
 
 export interface ProviderTestResult {
@@ -88,6 +121,35 @@ export interface DatasetProfile {
   outcomes: string[]
   /** Low-cardinality columns suitable for grouping (sex, smoking status…). */
   groups: string[]
+  /** When the table came from an opened folder: the folder, the file inside it, and the Excel sheet. */
+  folder?: string | null
+  file?: string | null
+  sheet?: string | null
+}
+
+/** An opened folder: what was read, and what was left out and why. */
+export interface FolderInfo {
+  folder: string
+  name: string
+  skipped: { file: string; reason: string }[]
+  /** Other file types in the folder that were ignored, with counts (for example .pdf: 3). */
+  ignored: Record<string, number>
+  /** A table-count or size limit stopped the folder from being read in full. */
+  limitHit: boolean
+}
+
+export interface FolderLoadResult extends FolderInfo {
+  tables: DatasetProfile[]
+}
+
+/** What a question is about: one table, or every table of an opened folder. */
+export interface AgentScope {
+  /** A table name, or "folder:<path>". */
+  key: string
+  label: string
+  kind: 'table' | 'folder'
+  /** Names of the tables in scope. */
+  tables: string[]
 }
 
 // ---------- Notebook / agent ----------
@@ -160,7 +222,11 @@ export interface SessionMeta {
 export interface Session extends SessionMeta {
   items: ChatItem[]
   cells: Cell[]
-  tables: { name: string; path: string }[]
+  tables: { name: string; path: string; sheet?: string }[]
+  /** Folders this analysis used (re-read when it is reopened). */
+  folders?: string[]
+  /** The table this analysis was last about (the one selected when the last question was asked). */
+  dataset?: string
 }
 
 /** Agent events are tagged with the session they belong to, so a run can finish in the background. */
@@ -200,7 +266,7 @@ export interface SetupReport {
 
 // ---------- Model connectors (specialist models the analyst calls as tools) ----------
 
-export type ConnectorId = 'tabpfn' | 'medgemma' | 'scgpt' | 'synapse'
+export type ConnectorId = 'tabpfn' | 'medgemma' | 'scgpt' | 'synapse' | 'mlds'
 
 export interface ConnectorConfig {
   enabled: boolean

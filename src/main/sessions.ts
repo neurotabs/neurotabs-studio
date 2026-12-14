@@ -53,16 +53,24 @@ export function deleteSession(id: string): void {
 }
 
 /** The conversation as the model sees it (already filtered), so a session can be continued later. */
-export function loadLlmHistory(id: string): ChatMsg[] {
+export interface LlmHistory {
+  /** The table the conversation was about. If it changes, the AI starts fresh on the new table. */
+  dataset?: string
+  messages: ChatMsg[]
+}
+
+export function loadLlmHistory(id: string): LlmHistory {
   try {
-    return JSON.parse(readFileSync(llmFile(id), 'utf-8'))
+    const raw = JSON.parse(readFileSync(llmFile(id), 'utf-8'))
+    if (Array.isArray(raw)) return { messages: raw } // saved before tables were tracked
+    return { dataset: raw.dataset, messages: Array.isArray(raw.messages) ? raw.messages : [] }
   } catch {
-    return []
+    return { messages: [] }
   }
 }
 
-export function saveLlmHistory(id: string, h: ChatMsg[]): void {
-  writeFileSync(llmFile(id), JSON.stringify(h), 'utf-8')
+export function saveLlmHistory(id: string, messages: ChatMsg[], dataset?: string): void {
+  writeFileSync(llmFile(id), JSON.stringify({ dataset, messages }), 'utf-8')
 }
 
 /** Rename or pin without touching updatedAt, so the list order stays stable. */

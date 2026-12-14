@@ -3,7 +3,7 @@ import { ChildProcessWithoutNullStreams, spawn } from 'child_process'
 import { existsSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { createInterface } from 'readline'
-import type { DatasetProfile, ExecResult } from '../shared/types'
+import type { DatasetProfile, ExecResult, FolderInfo, FolderLoadResult } from '../shared/types'
 import { dataDir, loadSettings } from './store'
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void }
@@ -90,10 +90,23 @@ class Kernel {
     return { ok: r.ok, outputs: r.outputs ?? [], durationMs: r.durationMs ?? 0 }
   }
 
-  async load(path: string, name?: string): Promise<DatasetProfile> {
-    const r = await this.request({ cmd: 'load', path, name })
+  async load(path: string, name?: string, sheet?: string): Promise<DatasetProfile> {
+    const r = await this.request({ cmd: 'load', path, name, sheet })
     if (!r.ok) throw new Error(r.error)
     return r.profile
+  }
+
+  async loadFolder(path: string): Promise<FolderLoadResult> {
+    const r = await this.request({ cmd: 'load_folder', path })
+    if (!r.ok) throw new Error(r.error)
+    const { ok: _ok, id: _id, ...result } = r
+    return result as FolderLoadResult
+  }
+
+  async folders(): Promise<FolderInfo[]> {
+    const r = await this.request({ cmd: 'folders' })
+    if (!r.ok) throw new Error(r.error)
+    return r.folders
   }
 
   async datasets(): Promise<DatasetProfile[]> {

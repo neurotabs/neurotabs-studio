@@ -1,20 +1,24 @@
 import { SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { AgentEvent, Cell, ChatItem, DatasetProfile, Session, SessionMeta, Settings } from '@shared/types'
+import type { AgentEvent, Cell, ChatItem, DatasetProfile, FolderInfo, Session, SessionMeta, Settings } from '@shared/types'
+import { effectiveLocality, modelLabel } from '@shared/catalog'
 import { api, errText, uid } from './api'
 import { HistoryList } from './components/HistoryList'
 import { Preloader } from './components/Preloader'
 import { PrivacyStatement } from './components/PrivacyStatement'
 import logo from './assets/logo.png'
-import { IChat, IChevron, IGear, IPlus, ISpark, ITable, IUser } from './components/Icons'
+import { IChat, IChevron, IFolder, IGear, IPlus, ISpark, ITable, IUser } from './components/Icons'
+import { OpenDataMenu } from './components/OpenDataMenu'
+import { baseName, defaultScopeKey, folderGroups, folderKey, resolveScope, scopeExists, singleTables, toAgentScope } from './scope'
 import { ConnectorsView } from './views/Connectors'
 import { Analyst } from './views/Analyst'
 import { DataView } from './views/Data'
 import { LumiLab } from './views/LumiLab'
 import { Privacy } from './views/Privacy'
+import { Models } from './views/Models'
 import { Providers } from './views/Providers'
 import { SettingsView } from './views/Settings'
 
-type View = 'analyst' | 'data' | 'lumi' | 'connectors' | 'providers' | 'privacy' | 'settings' | 'statement'
+type View = 'analyst' | 'data' | 'lumi' | 'connectors' | 'providers' | 'models' | 'privacy' | 'settings' | 'statement'
 
 const NAV: { id: View; label: string; Icon: (p: { size?: number }) => JSX.Element; soon?: boolean }[] = [
   { id: 'analyst', label: 'Analyst', Icon: IChat },
@@ -23,7 +27,7 @@ const NAV: { id: View; label: string; Icon: (p: { size?: number }) => JSX.Elemen
 ]
 
 /** Pages reached from Settings (not in the sidebar). */
-const SETTINGS_PAGES: View[] = ['providers', 'privacy', 'connectors', 'statement']
+const SETTINGS_PAGES: View[] = ['providers', 'models', 'privacy', 'connectors', 'statement']
 
 function blankSession(): Session {
   const now = new Date().toISOString()
@@ -76,7 +80,11 @@ export default function App(): JSX.Element {
   const [view, setView] = useState<View>('analyst')
   const [settings, setSettings] = useState<Settings | null>(null)
   const [datasets, setDatasets] = useState<DatasetProfile[]>([])
+  // What questions are about: a table name, or "folder:<path>" (see scope.ts).
   const [activeDs, setActiveDs] = useState<string | null>(null)
+  const [folders, setFolders] = useState<FolderInfo[]>([])
+  const [loadingData, setLoadingData] = useState<string | null>(null)
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({})
   const [history, setHistory] = useState<SessionMeta[]>([])
   const [sessions, setSessions] = useState<Record<string, Session>>(() => {
     const s = blankSession()
@@ -141,18 +149,17 @@ export default function App(): JSX.Element {
     return () => mq.removeEventListener('change', apply)
   }, [settings?.theme])
 
-  const refreshDatasets = useCallback(
-    () =>
-      api
-        .datasets()
-        .then((ds) => {
-          setDatasets(ds)
-          setActiveDs((cur) => (cur && ds.some((d) => d.name === cur) ? cur : (ds[0]?.name ?? null)))
-          return ds
-        })
-        .catch(() => [] as DatasetProfile[]),
-    []
-  )
+  const refreshDatasets = useCallback(async (): Promise<DatasetProfile[]> => {
+    try {
+      const [ds, fs] = await Promise.all([api.datasets(), api.folders().catch(() => [] as FolderInfo[])])
+      setDatasets(ds)
+      setFolders(fs)
+      setActiveDs((cur) => (cur && scopeExists(ds, cur) ? cur : defaultScopeKey(ds)))
+      return ds
+    } catch {
+      return []
+    }
+  }, [])
 
   const startKernel = useCallback(() => {
     setKernelInfo('starting')
@@ -194,18 +201,22 @@ export default function App(): JSX.Element {
 
   const ask = async (q: string): Promise<void> => {
     const id = currentId
-    const tables = datasets.map((d) => ({ name: d.name, path: d.path })).filter((t) => t.path)
+    // What the user selected (a table, or a whole folder) is what this question is about.
+    const scope = resolveScope(datasets, activeDs, folders)
+    const one = scope?.kind === 'table' ? scope.tables[0] : undefined
     updateSession(id, (s) => ({
       ...s,
       title: s.turns === 0 ? makeTitle(q) : s.title,
       turns: s.turns + 1,
       updatedAt: new Date().toISOString(),
-      tables: [...s.tables, ...tables.filter((t) => !s.tables.some((x) => x.name === t.name))],
+      dataset: scope?.key ?? s.dataset,
+      tables: one?.path && !s.tables.some((x) => x.name === one.name) ? [...s.tables, { name: one.name, path: one.path, sheet: one.sheet ?? undefined }] : s.tables,
+      folders: scope?.group && !(s.folders ?? []).includes(scope.group.folder) ? [...(s.folders ?? []), scope.group.folder] : s.folders,
       items: [...s.items, { id: uid(), kind: 'user', text: q }]
     }))
     setRunning((r) => ({ ...r, [id]: 'Starting' }))
     try {
-      await api.runAgent(id, q)
+      await api.runAgent(id, q, scope ? toAgentScope(scope) : undefined)
     } catch (e) {
       updateSession(id, (s) => ({ ...s, items: [...s.items, { id: uid(), kind: 'error', text: errText(e) }] }))
       setRunning((r) => {
@@ -249,6 +260,34 @@ export default function App(): JSX.Element {
     }
   }
 
+  const openFolder = async (): Promise<void> => {
+    setLoadingData('Reading folder…')
+    try {
+      const r = await api.openFolder()
+      if (!r) return
+      await refreshDatasets()
+      const n = r.tables.length
+      if (n === 0) {
+        const other = Object.entries(r.ignored).map(([ext, c]) => `${c} ${ext}`).join(', ')
+        notify(`No tables found in ${r.name}${other ? ` (it holds ${other})` : ''}. Tables are CSV, TSV, Excel and Parquet files.`)
+        return
+      }
+      setActiveDs(folderKey(r.folder))
+      setOpenFolders((o) => ({ ...o, [r.folder]: true }))
+      const pii = r.tables.flatMap((t) => t.columns.filter((c) => c.piiFlags.length)).length
+      notify(
+        `Loaded ${n} table${n === 1 ? '' : 's'} from ${r.name}` +
+          (r.skipped.length ? ` · ${r.skipped.length} file${r.skipped.length === 1 ? '' : 's'} not loaded (see Data)` : '') +
+          (r.limitHit ? ' · folder limit reached' : '') +
+          (pii ? ` · ${pii} possibly identifying column${pii === 1 ? '' : 's'} kept local` : '')
+      )
+    } catch (e) {
+      notify(`Could not read the folder: ${errText(e)}`)
+    } finally {
+      setLoadingData(null)
+    }
+  }
+
   const newChat = (): void => {
     setView('analyst')
     // Reuse the current session if it is still empty.
@@ -281,27 +320,42 @@ export default function App(): JSX.Element {
       return all
     })
     setCurrentId(id)
-    // Reopen the tables this analysis used, if they are not loaded any more.
+    // Reopen the tables and folders this analysis used, if they are not loaded any more.
     const loadedNames = new Set(datasets.map((d) => d.name))
     const missing = s.tables.filter((t) => !loadedNames.has(t.name))
-    if (missing.length) {
+    const missingFolders = (s.folders ?? []).filter((f) => !datasets.some((d) => d.folder === f))
+    if (missing.length || missingFolders.length) {
       const failed: string[] = []
+      const reopened: string[] = []
       for (const t of missing) {
         try {
-          await api.loadTable(t.path, t.name)
+          await api.loadTable(t.path, t.name, t.sheet)
+          reopened.push(t.name)
         } catch {
           failed.push(t.name)
+        }
+      }
+      for (const f of missingFolders) {
+        try {
+          await api.loadFolder(f)
+          reopened.push(baseName(f))
+        } catch {
+          failed.push(baseName(f))
         }
       }
       await refreshDatasets()
       notify(
         failed.length
-          ? `Could not reopen ${failed.join(', ')}: the file may have moved. Earlier results are still shown.`
-          : `Reopened ${missing.map((t) => t.name).join(', ')} for this analysis.`
+          ? `Could not reopen ${failed.join(', ')}: it may have moved. Earlier results are still shown.`
+          : `Reopened ${reopened.join(', ')} for this analysis.`
       )
     }
-    const first = s.tables[0]?.name
-    if (first) setActiveDs(first)
+    // Go back to what this analysis was last about.
+    const last = s.dataset ?? (s.tables.length ? s.tables[s.tables.length - 1].name : undefined)
+    if (last) {
+      const now = await api.datasets().catch(() => [] as DatasetProfile[])
+      if (scopeExists(now, last)) setActiveDs(last)
+    }
   }
 
   const patchSession = async (id: string, patch: { title?: string; pinned?: boolean }): Promise<void> => {
@@ -328,6 +382,7 @@ export default function App(): JSX.Element {
   }
 
   const provider = settings?.providers.find((p) => p.id === settings.activeProviderId)
+  const activeLocality = provider ? effectiveLocality(provider, provider.model) : 'cloud'
   const kernelOk = kernelInfo.startsWith('Python')
   const runningIds = useMemo(() => new Set(Object.keys(running)), [running])
 
@@ -368,13 +423,64 @@ export default function App(): JSX.Element {
 
         <div className="side-tables">
           <div className="side-title">
-            Tables
-            <button className="side-add-icon" title="Open table" onClick={() => openData()}>
-              <IPlus size={13} />
-            </button>
+            Data
+            <OpenDataMenu onTable={() => openData()} onFolder={openFolder} />
           </div>
-          {datasets.length === 0 && <div className="side-empty">No table open</div>}
-          {datasets.map((d) => (
+          {loadingData && (
+            <div className="side-loading">
+              <span className="spinner sm" /> {loadingData}
+            </div>
+          )}
+          {datasets.length === 0 && !loadingData && <div className="side-empty">Nothing open yet</div>}
+          {folderGroups(datasets, folders).map((g) => {
+            const key = folderKey(g.folder)
+            const open = openFolders[g.folder] ?? false
+            return (
+              <div key={g.folder}>
+                <button
+                  className={`side-ds side-folder ${activeDs === key ? 'on' : ''}`}
+                  title={`${g.folder}\n${g.tables.length} tables`}
+                  onClick={() => {
+                    setActiveDs(key)
+                    setView('analyst')
+                  }}
+                >
+                  <span
+                    className={`chev side-chev ${open ? 'open' : ''}`}
+                    role="button"
+                    title={open ? 'Hide tables' : 'Show tables'}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setOpenFolders((o) => ({ ...o, [g.folder]: !open }))
+                    }}
+                  >
+                    <IChevron size={11} />
+                  </span>
+                  <IFolder size={14} />
+                  <span className="ds-name">{g.name}</span>
+                  <span className="ds-dim">{g.tables.length} tables</span>
+                </button>
+                {open &&
+                  g.tables.map((d) => (
+                    <button
+                      key={d.name}
+                      className={`side-ds side-child ${activeDs === d.name ? 'on' : ''}`}
+                      title={`${d.file ?? d.path}${d.sheet ? ` [${d.sheet}]` : ''}`}
+                      onClick={() => {
+                        setActiveDs(d.name)
+                        setView('analyst')
+                      }}
+                    >
+                      <span className="ds-name">{d.name}</span>
+                      <span className="ds-dim">
+                        {d.rows.toLocaleString()} × {d.cols}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            )
+          })}
+          {singleTables(datasets).map((d) => (
             <button
               key={d.name}
               className={`side-ds ${activeDs === d.name ? 'on' : ''}`}
@@ -395,12 +501,12 @@ export default function App(): JSX.Element {
           <button
             className="status-strip"
             onClick={() => setView('settings')}
-            title={`${kernelOk ? `Local kernel: ${kernelInfo}` : 'Kernel: ' + kernelInfo}\n${provider ? `AI model: ${provider.name}${provider.model ? ' · ' + provider.model : ''} (${provider.locality})` : 'No AI model chosen'}\n${settings?.privacyMode === 'strict' ? 'Privacy: strict, local models only' : 'Privacy: rows never leave this computer'}`}
+            title={`${kernelOk ? `Local kernel: ${kernelInfo}` : 'Kernel: ' + kernelInfo}\n${provider ? `AI model: ${provider.model ? modelLabel(provider.model) : '(none)'} · ${provider.name} (${activeLocality})` : 'No AI model chosen'}\n${settings?.privacyMode === 'strict' ? 'Privacy: strict, local models only' : 'Privacy: rows never leave this computer'}`}
           >
             <span className={`dot ${kernelOk ? 'ok' : kernelInfo.startsWith('error') ? 'bad' : 'idle'}`} />
             <span className="strip-text">{kernelOk ? kernelInfo : kernelInfo.startsWith('error') ? 'Python error' : 'Starting…'}</span>
-            <span className={`dot ${provider ? (provider.locality === 'local' ? 'ok' : 'cloud') : 'bad'}`} />
-            <span className="strip-text">{provider ? provider.name : 'No AI model'}</span>
+            <span className={`dot ${provider ? (activeLocality === 'local' ? 'ok' : 'cloud') : 'bad'}`} />
+            <span className="strip-text">{provider ? (provider.model ? modelLabel(provider.model) : provider.name) : 'No AI model'}</span>
           </button>
           <div className="account-row">
             <button className="account-btn" onClick={() => setView('settings')} title="Account and teams">
@@ -444,6 +550,8 @@ export default function App(): JSX.Element {
               onAsk={ask}
               onRunCell={runCell}
               onOpenData={openData}
+              onOpenFolder={openFolder}
+              folders={folders}
               onCancel={() => api.cancelAgent(currentId)}
               onRestartKernel={() =>
                 api.restartKernel().then(() => {
@@ -456,11 +564,13 @@ export default function App(): JSX.Element {
                 if (f) notify(`Saved ${f} (code only, no patient data)`)
               }}
               goProviders={() => setView('providers')}
+              goModels={() => setView('models')}
+              setSettings={setSettings}
               goStatement={() => setView('statement')}
               goConnectors={() => setView('connectors')}
             />
           )}
-          {view === 'data' && <DataView datasets={datasets} onOpen={openData} />}
+          {view === 'data' && <DataView datasets={datasets} folders={folders} onOpen={openData} onOpenFolder={openFolder} loading={loadingData} />}
           {view === 'lumi' && <LumiLab datasets={datasets} />}
           {view === 'connectors' && <ConnectorsView />}
           {view === 'statement' && (
@@ -474,9 +584,10 @@ export default function App(): JSX.Element {
             </div>
           )}
           {view === 'settings' && settings && (
-            <SettingsView settings={settings} setSettings={setSettings} goModels={() => setView('providers')} goPrivacy={() => setView('privacy')} goStatement={() => setView('statement')} goConnectors={() => setView('connectors')} />
+            <SettingsView settings={settings} setSettings={setSettings} goProviders={() => setView('providers')} goModels={() => setView('models')} goPrivacy={() => setView('privacy')} goStatement={() => setView('statement')} goConnectors={() => setView('connectors')} />
           )}
-          {view === 'providers' && settings && <Providers settings={settings} setSettings={setSettings} />}
+          {view === 'providers' && settings && <Providers settings={settings} setSettings={setSettings} go={setView} notify={notify} />}
+          {view === 'models' && settings && <Models settings={settings} setSettings={setSettings} go={setView} notify={notify} />}
           {view === 'privacy' && settings && (
             <Privacy
               goStatement={() => setView('statement')}

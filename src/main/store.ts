@@ -1,7 +1,8 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import type { Settings } from '../shared/types'
+import { catalogFor, isLoopbackUrl } from '../shared/catalog'
+import type { ProviderConfig, Settings } from '../shared/types'
 
 const DEFAULTS: Settings = {
   pythonPath: process.platform === 'win32' ? 'python' : 'python3',
@@ -20,9 +21,25 @@ function dataDir(): string {
 const settingsFile = (): string => join(dataDir(), 'settings.json')
 const keysFile = (): string => join(dataDir(), 'keys.json')
 
-/** Claude Code always sends prompts to Anthropic, so it can never be marked local. */
+/**
+ * Keep saved providers consistent:
+ * - Claude Code always sends prompts to Anthropic, so it is never local.
+ * - An address that is not this computer is never local.
+ * - Providers saved before model lists existed get a list with their current model.
+ */
+function normalizeProvider(p: ProviderConfig): ProviderConfig {
+  const entry = catalogFor(p)
+  const remote = p.type !== 'claude-code' && !isLoopbackUrl(p.baseUrl ?? '')
+  return {
+    ...p,
+    catalogId: p.catalogId ?? entry.id,
+    locality: p.type === 'claude-code' || remote ? 'cloud' : p.locality,
+    models: p.models ?? (p.model ? [{ id: p.model, enabled: true }] : [])
+  }
+}
+
 function enforce(s: Settings): Settings {
-  return { ...s, providers: s.providers.map((p) => (p.type === 'claude-code' ? { ...p, locality: 'cloud' } : p)) }
+  return { ...s, providers: s.providers.map(normalizeProvider) }
 }
 
 export function loadSettings(): Settings {

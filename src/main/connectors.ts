@@ -10,14 +10,19 @@ import { dataDir, loadSettings, updateSettings } from './store'
 /**
  * Model connectors (design: Obsidian lumi/Model Connectors.md). A connector is a specialist
  * model the AI analyst calls as a tool from the local kernel. Version 1 ships three, all local:
- * TabPFN (tables), MedGemma (clinical text) and scGPT (single-cell).
+ * TabPFN (tables), MedGemma (clinical text) and scGPT (single-cell). Synapse and MLDS handle
+ * synthetic data: Synapse generates it, MLDS ranks generators and builds a balanced training set.
  */
+
+/** MLDS is shown as "coming soon" until its paper is published. Set to true to release it. */
+export const MLDS_RELEASED = false
 
 const DEFAULTS: ConnectorsConfig = {
   tabpfn: { enabled: false, acceptedTerms: false },
   medgemma: { enabled: false, acceptedTerms: false, baseUrl: 'http://127.0.0.1:11434/v1', model: 'medgemma' },
   scgpt: { enabled: false, acceptedTerms: false, modelDir: '' },
-  synapse: { enabled: false, acceptedTerms: false, repoDir: '' }
+  synapse: { enabled: false, acceptedTerms: false, repoDir: '' },
+  mlds: { enabled: false, acceptedTerms: false, repoDir: '' }
 }
 
 const CATALOG: Record<ConnectorId, Omit<ConnectorInfo, 'config' | 'checks' | 'missingPackages' | 'ready'>> = {
@@ -69,6 +74,19 @@ const CATALOG: Record<ConnectorId, Omit<ConnectorInfo, 'config' | 'checks' | 'mi
     licence: 'MIT License. Research prototype (v0.2): not yet tested on real clinical data. Only the local generators are used here.',
     licenceUrl: 'https://github.com/mahayasa/synapse/blob/main/LICENSE',
     homepage: 'https://github.com/mahayasa/synapse'
+  },
+  mlds: {
+    id: 'mlds',
+    name: 'MLDS',
+    vendor: 'NeuroTabs (neurotabs/MLDS)',
+    tagline:
+      'Ensemble synthetic data selection: ranks synthetic datasets by how much they help a panel of classifiers on real test rows (F1, AUC, G-Mean), then builds a balanced training set from the best generators with Balanced Union Sampling.',
+    input: 'The real table, an outcome column, and two or more synthetic tables with the same columns (for example from Synapse)',
+    output: 'A ranking of generators with their gain over real-only training (aggregates); the balanced training set stays in the notebook',
+    callAs: 'nt.mlds_select(train, {"CTGAN": syn_ctgan, "TVAE": syn_tvae}, outcome="outcome", test=test, top_k=2)',
+    licence: 'Apache License 2.0. Research software: rankings on small test sets are noisy.',
+    licenceUrl: 'https://github.com/neurotabs/MLDS/blob/main/LICENSE',
+    homepage: 'https://github.com/neurotabs/MLDS'
   }
 }
 
@@ -78,7 +96,8 @@ export function connectorsConfig(): ConnectorsConfig {
     tabpfn: { ...DEFAULTS.tabpfn, ...saved.tabpfn },
     medgemma: { ...DEFAULTS.medgemma, ...saved.medgemma },
     scgpt: { ...DEFAULTS.scgpt, ...saved.scgpt },
-    synapse: { ...DEFAULTS.synapse, ...saved.synapse }
+    synapse: { ...DEFAULTS.synapse, ...saved.synapse },
+    mlds: { ...DEFAULTS.mlds, ...saved.mlds }
   }
 }
 
@@ -200,6 +219,27 @@ export async function connectorInfo(): Promise<ConnectorInfo[]> {
     ]
     out.push({ ...CATALOG.synapse, config: cfg.synapse, checks, missingPackages: missing, ready: checks.every((c) => c.ok) })
   }
+
+  // MLDS (hidden until its paper is published)
+  if (MLDS_RELEASED) {
+    const dir = cfg.mlds.repoDir ?? ''
+    const folderOk = Boolean(dir) && existsSync(join(dir, 'synthselector', 'balanced_union_sampling.py'))
+    const ok = folderOk || Boolean(pk.synthselector)
+    const checks = [
+      {
+        label: 'MLDS toolkit (synthselector)',
+        ok,
+        detail: folderOk
+          ? dir
+          : ok
+            ? 'Installed as a Python package'
+            : dir
+              ? 'Folder must contain synthselector/balanced_union_sampling.py'
+              : 'Not installed: Install downloads it from GitHub'
+      }
+    ]
+    out.push({ ...CATALOG.mlds, config: cfg.mlds, checks, missingPackages: [], ready: ok })
+  }
   return out
 }
 
@@ -214,6 +254,11 @@ export function connectorPrompt(): string {
     '  Use a connector when it fits the question, and say which model produced the result.',
     ...(cfg.synapse.enabled
       ? ['  Synapse output is synthetic: report its scorecard, state the generated-data banner, and never pool synthetic rows with real rows as extra sample size.']
+      : []),
+    ...(MLDS_RELEASED && cfg.mlds.enabled
+      ? [
+          '  MLDS: split the real rows into train and test first, generate synthetic data from train only, then call nt.mlds_select(train, {...}, outcome=..., test=test). Report the ranking with each generator\'s gain over real-only training; treat small gaps on small test sets as ties; do not recommend a generator that never beats real-only. The balanced set mixes real and synthetic rows: evaluate models on `<name>_test`, never on the balanced set.'
+        ]
       : [])
   ].join('\n')
 }
@@ -223,8 +268,22 @@ export function connectorPrompt(): string {
  * public repository into the app's data folder. Output is streamed to onLog.
  */
 export async function installConnector(id: ConnectorId, onLog: (line: string) => void): Promise<boolean> {
+  if (id === 'mlds' && !MLDS_RELEASED) return false
   const info = (await connectorInfo()).find((c) => c.id === id)
   if (!info) return false
+  if (id === 'mlds') {
+    const cfg = connectorsConfig().mlds
+    const marker = ['synthselector', 'balanced_union_sampling.py']
+    if (!info.checks[0].ok && !(cfg.repoDir && existsSync(join(cfg.repoDir, ...marker)))) {
+      const dest = join(dataDir(), 'connectors', 'mlds')
+      if (!existsSync(join(dest, ...marker)) && !(await gitClone('https://github.com/neurotabs/MLDS.git', dest, onLog))) return false
+      const all = connectorsConfig()
+      all.mlds = { ...all.mlds, repoDir: dest }
+      updateSettings({ connectors: all })
+      await kernel.configure(all).catch(() => {})
+    }
+    return true
+  }
   if (id === 'synapse') {
     const cfg = connectorsConfig().synapse
     const have = cfg.repoDir && existsSync(join(cfg.repoDir, 'agent', 'run.py'))
@@ -255,4 +314,20 @@ export async function installConnector(id: ConnectorId, onLog: (line: string) =>
   }
   if (info.missingPackages.length) return installPackages(info.missingPackages, onLog)
   return true
+}
+
+async function gitClone(url: string, dest: string, onLog: (line: string) => void): Promise<boolean> {
+  mkdirSync(join(dest, '..'), { recursive: true })
+  onLog(`> git clone --depth 1 ${url} ${dest}`)
+  return new Promise<boolean>((resolve) => {
+    const p = spawn('git', ['clone', '--depth', '1', url, dest], { windowsHide: true })
+    const pipe = (d: Buffer): void => d.toString().split(/\r?\n/).filter(Boolean).forEach((l) => onLog(l))
+    p.stdout.on('data', pipe)
+    p.stderr.on('data', pipe)
+    p.on('error', (e) => {
+      onLog(`Could not run git: ${e.message}. Install Git, or download the repository and choose its folder.`)
+      resolve(false)
+    })
+    p.on('close', (code) => resolve(code === 0))
+  })
 }

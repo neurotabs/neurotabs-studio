@@ -1,7 +1,7 @@
 import type { Settings as SettingsT, ThemePref } from '@shared/types'
 import { api } from '../api'
 import logo from '../assets/logo.png'
-import { IMonitor, IMoon, IPlug, IPuzzle, IShield, ISun, IUser, IUsers } from '../components/Icons'
+import { IMonitor, IMoon, IPlug, IPuzzle, IShield, ISpark, ISun, IUser, IUsers } from '../components/Icons'
 
 const THEMES: { id: ThemePref; label: string; Icon: (p: { size?: number }) => JSX.Element }[] = [
   { id: 'system', label: 'System', Icon: IMonitor },
@@ -12,13 +12,14 @@ const THEMES: { id: ThemePref; label: string; Icon: (p: { size?: number }) => JS
 interface Props {
   settings: SettingsT
   setSettings: (s: SettingsT) => void
+  goProviders: () => void
   goModels: () => void
   goPrivacy: () => void
   goStatement: () => void
   goConnectors: () => void
 }
 
-export function SettingsView({ settings, setSettings, goModels, goPrivacy, goStatement, goConnectors }: Props): JSX.Element {
+export function SettingsView({ settings, setSettings, goProviders, goModels, goPrivacy, goStatement, goConnectors }: Props): JSX.Element {
   const theme = settings.theme ?? 'dark'
   return (
     <div className="page">
@@ -96,11 +97,18 @@ export function SettingsView({ settings, setSettings, goModels, goPrivacy, goSta
 
       <h2>Models, connectors & privacy</h2>
       <div className="set-links">
-        <button className="set-link" onClick={goModels}>
+        <button className="set-link" onClick={goProviders}>
           <IPlug size={16} />
           <span className="grow">
-            <b>AI models</b>
-            <span className="muted small"> Choose and test the model that plans your analyses</span>
+            <b>Providers</b>
+            <span className="muted small"> Connect Ollama, Gemini, DeepSeek, Claude Code and more</span>
+          </span>
+        </button>
+        <button className="set-link" onClick={goModels}>
+          <ISpark size={16} />
+          <span className="grow">
+            <b>Models</b>
+            <span className="muted small"> Choose which models appear in the model picker</span>
           </span>
         </button>
         <button className="set-link" onClick={goConnectors}>

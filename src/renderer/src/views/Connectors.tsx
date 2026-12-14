@@ -137,16 +137,16 @@ function ConnectorCard({ c, onChanged, bare = false }: { c: ConnectorInfo; onCha
         </div>
       </div>
 
-      {c.id === 'synapse' && (
+      {(c.id === 'synapse' || c.id === 'mlds') && (
         <div className="conn-fields">
           <label className="wide">
-            Synapse folder (installed by the app, or your own clone)
+            {c.name} folder (installed by the app, or your own clone)
             <div className="row tight">
-              <input value={draft.repoDir ?? ''} placeholder="Install below, or choose a folder that contains agent/run.py" onChange={(e) => setDraft({ ...draft, repoDir: e.target.value })} onBlur={() => draft.repoDir !== c.config.repoDir && save({ repoDir: draft.repoDir })} />
+              <input value={draft.repoDir ?? ''} placeholder={c.id === 'mlds' ? 'Install below, or choose a folder that contains synthselector/' : 'Install below, or choose a folder that contains agent/run.py'} onChange={(e) => setDraft({ ...draft, repoDir: e.target.value })} onBlur={() => draft.repoDir !== c.config.repoDir && save({ repoDir: draft.repoDir })} />
               <button
                 className="btn sm"
                 onClick={async () => {
-                  const f = await api.pickFolder('Choose the Synapse folder')
+                  const f = await api.pickFolder(`Choose the ${c.name} folder`)
                   if (f) save({ repoDir: f })
                 }}
               >
@@ -157,12 +157,12 @@ function ConnectorCard({ c, onChanged, bare = false }: { c: ConnectorInfo; onCha
         </div>
       )}
 
-      {(c.missingPackages.length > 0 || (c.id === 'synapse' && !c.checks[0].ok)) && (
+      {(c.missingPackages.length > 0 || ((c.id === 'synapse' || c.id === 'mlds') && !c.checks[0].ok)) && (
         <div className="conn-install">
           <span className="muted small">
-            {c.id === 'synapse' && !c.checks[0].ok ? (
+            {(c.id === 'synapse' || c.id === 'mlds') && !c.checks[0].ok ? (
               <>
-                Downloads Synapse from <b>github.com/mahayasa/synapse</b>
+                Downloads {c.name} from <b>{c.homepage.replace('https://', '')}</b>
                 {c.missingPackages.length ? <> and installs <b>{c.missingPackages.join(', ')}</b></> : null}.
               </>
             ) : (
@@ -198,11 +198,13 @@ const META: Record<ConnectorId, { short: string; category: Category }> = {
   tabpfn: { short: 'Predict outcomes on small and medium tables, no tuning', category: 'tables' },
   medgemma: { short: 'Turn clinical notes and reports into table columns', category: 'text' },
   scgpt: { short: 'Embed single cells for clustering and annotation', category: 'omics' },
-  synapse: { short: 'Synthetic tables with a quality and privacy scorecard', category: 'tables' }
+  synapse: { short: 'Synthetic tables with a quality and privacy scorecard', category: 'tables' },
+  mlds: { short: 'Rank synthetic datasets and build a balanced training set', category: 'tables' }
 }
 
 /** Planned connectors (lumi/Model Connectors.md). Shown so users see the roadmap; not usable yet. */
 const PLANNED: { name: string; vendor: string; short: string; category: Category; mark: string }[] = [
+  { name: 'MLDS', vendor: 'NeuroTabs', short: 'Rank synthetic data generators and build a balanced training set', category: 'tables', mark: 'ML' },
   { name: 'AlphaGenome', vendor: 'Google DeepMind', short: 'Variant effect scores added as columns', category: 'omics', mark: 'AG' },
   { name: 'Geneformer', vendor: 'Theodoris lab', short: 'Single-cell embeddings and in silico perturbation', category: 'omics', mark: 'Gf' },
   { name: 'ESM', vendor: 'EvolutionaryScale', short: 'Protein embeddings as features', category: 'omics', mark: 'ES' },

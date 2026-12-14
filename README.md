@@ -29,7 +29,8 @@ Ask a question about your data in plain language. An AI model plans the analysis
 
 - **Chat-first analysis.** Answers stream in; each analysis step appears as a card with its tables and charts, and the full code is one click away. A notebook drawer lets you edit and re-run any cell, and export to `.ipynb` (code only).
 - **Built-in clinical helpers.** `nt.table1`, `nt.missing_report`, `nt.plausibility` and `nt.predict` give Table 1, missing-data patterns, clinical range checks, and models with AUROC, 95% CIs and calibration. Counts under 5 are shown as "<5".
-- **Any AI model.** Any OpenAI-compatible endpoint: local (Ollama, LM Studio, llama-server, Jan) or cloud (OpenAI, Anthropic, Gemini, Groq, OpenRouter, ...), or the Claude Code CLI. The app detects what is installed.
+- **Any AI model.** Connect a local model (Ollama, LM Studio, llama.cpp), a cloud model (Gemini, DeepSeek, OpenAI, Groq, OpenRouter, any OpenAI-compatible endpoint) or the Claude Code CLI. Switch models from the chat box, which always shows the model in use and whether it runs on this computer or in the cloud.
+- **Open a table or a whole folder.** A folder opens every table inside it (CSV, TSV, Excel with every sheet, Parquet), subfolders included. The AI works with the selected table or folder only, and can find how the tables link.
 - **Connectors.** Specialist models the analyst can call, all running locally: TabPFN (tabular prediction), MedGemma (clinical notes to columns), scGPT (single-cell embeddings) and [Synapse](https://github.com/mahayasa/synapse) (synthetic tables with a quality and privacy scorecard).
 - **Charts you can use.** Zoom, pan, copy and export any chart as PNG.
 - **History.** Analyses are saved locally, with search, rename and pin.
@@ -60,7 +61,7 @@ Ask a question about your data in plain language. An AI model plans the analysis
 | scGPT (Bo Wang lab) | Embeds single cells from an `.h5ad` file | See the scGPT repository |
 | Synapse | Trains a local CTGAN, TVAE or Gaussian copula, samples synthetic rows, scores fidelity, utility, privacy and leakage | MIT |
 
-Each connector is off until you accept its terms and switch it on. Check each model's licence before commercial use.
+MLDS (ranking synthetic data generators) is coming soon, after its paper is published. Each connector is off until you accept its terms and switch it on. Check each model's licence before commercial use.
 
 ## Install
 
@@ -70,7 +71,23 @@ Download `NeuroTabs-Studio-Setup-<version>.exe` from the [Releases page](https:/
 
 You also need **Python 3.9 or newer** ([python.org](https://www.python.org/downloads/)). On first launch the app checks Python and offers to install the analysis packages (pandas, NumPy, Matplotlib, SciPy, scikit-learn; optional openpyxl and PyArrow).
 
-For the AI, either run a local model (for example [Ollama](https://ollama.com/)) or add a cloud API key in **Settings → AI models**.
+### Set up an AI model
+
+NeuroTabs Studio needs one AI model to plan the analysis. Open **Settings → Providers**, click **+ Connect** next to a provider and follow the dialog. The app checks the connection and, for most providers, lists the models it finds. Then choose which models to show under **Settings → Models**, and pick one from the model button in the chat box.
+
+| Provider | Runs | What to do |
+|---|---|---|
+| **Ollama** | On this computer | Install [Ollama](https://ollama.com/), then download a model, for example `ollama pull llama3.2`. Click **Connect**; the app finds it at `http://127.0.0.1:11434`. |
+| **LM Studio** | On this computer | Install [LM Studio](https://lmstudio.ai/), download a model, open **Developer** and start the local server. Click **Connect**. |
+| **llama.cpp server** | On this computer | Start `llama-server -m your-model.gguf`, then click **Connect**. |
+| **Claude Code** | Cloud | Install [Claude Code](https://claude.com/claude-code) and run `claude auth login` once. Click **Connect**; no API key is needed. |
+| **Gemini** | Cloud, free tier | Create a free key at [aistudio.google.com](https://aistudio.google.com/) (see below), paste it in **Connect**. |
+| **DeepSeek, OpenAI, Groq, OpenRouter** | Cloud | Create an API key on the provider's site, paste it in **Connect**. |
+| **Custom endpoint** | Where you point it | Any OpenAI-compatible server: enter its base URL and, if it needs one, an API key. |
+
+If a provider is not running or not installed, the dialog says so, shows the command to run, and has a **Check again** button. API keys are encrypted by the operating system and never stored in plain text.
+
+**Choosing a model.** Models on your computer keep everything local. A small local model has a small context window and may struggle with very wide tables or folders with many tables; a larger model or a cloud model copes better. Models that Ollama serves from the cloud (names ending in `:cloud`) count as cloud models, and Strict privacy mode blocks them.
 
 ### Free starter AI model: Gemini
 
@@ -85,21 +102,10 @@ No paid AI plan and no local model? Use Google AI Studio's free Gemini tier (no 
 All three have a 1M-token context.
 
 1. Create a free API key at [aistudio.google.com](https://aistudio.google.com/) (**Get API key → Create API key**).
-2. In NeuroTabs Studio open **Settings → AI models → Add manually → + Custom endpoint** and fill in:
+2. In NeuroTabs Studio open **Settings → Providers**, click **+ Connect** next to **Google Gemini**, paste the key and click **Connect**. The app checks the key with Google and shows the models; the three above are switched on.
+3. Pick one from the model button in the chat box. Use `gemini-3.6-flash` for a heavier analysis, then switch back for everyday work.
 
-   | Field | Value |
-   |---|---|
-   | Name | `Gemini` |
-   | Base URL | `https://generativelanguage.googleapis.com/v1beta/openai` |
-   | API key | your key, then click **Save key** (it is encrypted by the operating system) |
-   | Model | `gemini-3.1-flash-lite` |
-   | Where it runs | cloud |
-
-3. Click **Test**, then select Gemini as the active model.
-
-For a heavier analysis, change **Model** to `gemini-3.6-flash`, then switch back for everyday work.
-
-Gemini is a cloud model: it receives column names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Free-tier prompts may be used by Google to improve its products, and free rate limits are shown in AI Studio. For fully private use, choose a local model instead.
+Gemini is a cloud model: it receives column names, table names, summary statistics and filtered results, never raw rows, and Strict privacy mode blocks it. Free-tier prompts may be used by Google to improve its products, and free rate limits are shown in AI Studio. For fully private use, choose a local model instead.
 
 ### From source
 

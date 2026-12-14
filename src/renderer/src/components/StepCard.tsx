@@ -55,7 +55,8 @@ function labelFor(helper: string): string {
       tabpfn: 'Ran TabPFN',
       medgemma_extract: 'Read notes with MedGemma',
       scgpt_embed: 'Embedded cells with scGPT',
-      synapse_generate: 'Generated synthetic data (Synapse)'
+      synapse_generate: 'Generated synthetic data (Synapse)',
+      mlds_select: 'Ranked synthetic data (MLDS)'
     }[helper] ?? 'Ran Python'
   )
 }

@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import ast
 import base64
+import builtins
 import contextlib
 import io
 import json
+import keyword
 import math
 import os
 import re
@@ -56,6 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nt_health as nt  # noqa: E402
 
 import nt_connectors as ntc  # noqa: E402
+import nt_folder as nf  # noqa: E402
 
 NS: dict = {"pd": pd, "np": np, "plt": plt, "nt": nt, "__name__": "__notebook__"}
 ntc.NS = NS
@@ -64,7 +67,11 @@ nt.tabpfn = ntc.tabpfn
 nt.medgemma_extract = ntc.medgemma_extract
 nt.scgpt_embed = ntc.scgpt_embed
 nt.synapse_generate = ntc.synapse_generate
-DATASETS: dict[str, str] = {}  # variable name -> file path
+nt.mlds_select = ntc.mlds_select
+# variable name -> where it came from: {path, sheet?, folder?, file?}
+DATASETS: dict[str, dict] = {}
+FOLDERS: dict[str, dict] = {}  # opened folders: what was skipped or ignored
+_PROFILE_CACHE: dict[str, tuple] = {}
 
 
 # ---------------------------------------------------------------- helpers
@@ -160,27 +167,82 @@ def _safe_name(name: str) -> str:
     n = re.sub(r"\W+", "_", name).strip("_").lower() or "data"
     if n[0].isdigit():
         n = "df_" + n
-    if n in ("pd", "np", "plt", "nt"):
+    # Never shadow the notebook's own names, Python keywords or built-ins (a file called list.csv).
+    if n in ("pd", "np", "plt", "nt") or keyword.iskeyword(n) or hasattr(builtins, n):
         n += "_df"
     return n
 
 
-def load(path: str, name: str | None = None):
-    ext = os.path.splitext(path)[1].lower()
-    if ext in (".csv", ".txt"):
-        df = pd.read_csv(path, sep=None, engine="python")
-    elif ext == ".tsv":
-        df = pd.read_csv(path, sep="\t")
-    elif ext in (".xlsx", ".xls"):
-        df = pd.read_excel(path)
-    elif ext == ".parquet":
-        df = pd.read_parquet(path)
-    else:
-        raise ValueError(f"Unsupported file type: {ext}")
+def _unique_name(name: str, taken: set) -> str:
+    if name not in taken:
+        return name
+    i = 2
+    while f"{name}_{i}" in taken:
+        i += 1
+    return f"{name}_{i}"
+
+
+def load(path: str, name: str | None = None, sheet: str | None = None):
+    df, used = nf.read_single(path, sheet)
     var = _safe_name(name or os.path.splitext(os.path.basename(path))[0])
     NS[var] = df
-    DATASETS[var] = path
+    DATASETS[var] = {"path": path, "sheet": used}
+    _PROFILE_CACHE.pop(var, None)
     return profile(var)
+
+
+def load_folder(path: str) -> dict:
+    """Read every table in a folder (and its subfolders). Reopening a folder reloads its tables."""
+    root = os.path.abspath(path)
+    if not os.path.isdir(root):
+        raise ValueError("That is not a folder.")
+    found, ignored = nf.scan(root)
+    for k in [k for k, m in DATASETS.items() if m.get("folder") == root]:
+        DATASETS.pop(k, None)
+        NS.pop(k, None)
+        _PROFILE_CACHE.pop(k, None)
+    taken = set(NS) | {"pd", "np", "plt", "nt"}
+    skipped: list[dict] = []
+    tables: list[str] = []
+    total = 0
+    limit_hit = False
+    for rel, full, size in found:
+        if len(tables) >= nf.MAX_TABLES:
+            skipped.append({"file": rel, "reason": f"more than {nf.MAX_TABLES} tables in the folder"})
+            limit_hit = True
+            continue
+        if size > nf.MAX_FILE_MB * 1024 * 1024:
+            skipped.append({"file": rel, "reason": f"larger than {nf.MAX_FILE_MB} MB: open it on its own"})
+            continue
+        if total + size > nf.MAX_TOTAL_MB * 1024 * 1024:
+            skipped.append({"file": rel, "reason": f"folder size limit ({nf.MAX_TOTAL_MB} MB) reached"})
+            limit_hit = True
+            continue
+        try:
+            items = nf.read_file(full, strict=True)
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop the folder
+            skipped.append({"file": rel, "reason": nf.reason(e)})
+            continue
+        total += size
+        stem = os.path.splitext(rel)[0].replace(os.sep, "_")
+        multi = len(items) > 1
+        for sheet, df in items:
+            label = f"{rel} [{sheet}]" if sheet and multi else rel
+            if df.shape[1] == 0 or df.shape[0] == 0:
+                skipped.append({"file": label, "reason": "no rows" if df.shape[1] else "empty sheet"})
+                continue
+            if len(tables) >= nf.MAX_TABLES:
+                skipped.append({"file": label, "reason": f"more than {nf.MAX_TABLES} tables in the folder"})
+                limit_hit = True
+                continue
+            var = _unique_name(_safe_name(f"{stem}_{sheet}" if sheet and multi else stem), taken)
+            taken.add(var)
+            NS[var] = df
+            DATASETS[var] = {"path": full, "sheet": sheet, "folder": root, "file": rel}
+            tables.append(var)
+    FOLDERS[root] = {"folder": root, "name": os.path.basename(root) or root, "skipped": skipped, "ignored": ignored, "limitHit": limit_hit}
+    return {"folder": root, "name": FOLDERS[root]["name"], "tables": [profile(v) for v in tables],
+            "skipped": skipped, "ignored": ignored, "limitHit": limit_hit}
 
 
 # ---------------------------------------------------------------- profiling + PII scan
@@ -237,6 +299,17 @@ def profile(var: str):
     df = NS.get(var)
     if not isinstance(df, pd.DataFrame):
         raise KeyError(f"No DataFrame named {var}")
+    # Profiling is slow for big or many tables, so reuse it until the table visibly changes.
+    key = (id(df), df.shape, tuple(map(str, df.columns)), int(df.isna().values.sum()))
+    hit = _PROFILE_CACHE.get(var)
+    if hit and hit[0] == key:
+        return hit[1]
+    result = _profile(var, df)
+    _PROFILE_CACHE[var] = (key, result)
+    return result
+
+
+def _profile(var: str, df: pd.DataFrame):
     cols = []
     warnings_out = []
     for c in df.columns:
@@ -264,12 +337,74 @@ def profile(var: str):
             if counts.min() < 0.1:
                 warnings_out.append(f"{c}: imbalanced ({round(100 * counts.min(), 1)}% minority class)")
         cols.append(col)
+    meta = DATASETS.get(var, {})
     return {
-        "name": var, "path": DATASETS.get(var, ""), "rows": int(df.shape[0]), "cols": int(df.shape[1]),
+        "name": var, "path": meta.get("path", ""), "folder": meta.get("folder"), "file": meta.get("file"), "sheet": meta.get("sheet"),
+        "rows": int(df.shape[0]), "cols": int(df.shape[1]),
         "columns": cols, "duplicateRows": int(df.duplicated().sum()), "warnings": warnings_out,
         "outcomes": [str(c) for c in nt.outcome_candidates(df)][:4],
         "groups": [str(c) for c in nt.group_candidates(df)][:4],
     }
+
+
+# ---------------------------------------------------------------- helpers for the AI: what is loaded and how tables link
+
+def _loaded() -> dict:
+    return {k: NS[k] for k in DATASETS if isinstance(NS.get(k), pd.DataFrame)}
+
+
+def tables() -> pd.DataFrame:
+    """The tables loaded in this notebook: name, rows, columns and the file each came from."""
+    rows = []
+    for k, df in _loaded().items():
+        m = DATASETS[k]
+        rows.append({"table": k, "rows": int(df.shape[0]), "columns": int(df.shape[1]),
+                     "file": m.get("file") or os.path.basename(m.get("path", "")), "sheet": m.get("sheet") or ""})
+    out = pd.DataFrame(rows, columns=["table", "rows", "columns", "file", "sheet"]).set_index("table")
+    nt.SAFE_IDS.add(id(out))
+    return out
+
+
+def links(min_overlap: float = 20.0) -> pd.DataFrame:
+    """Columns that look like keys linking two tables: same name, shared values, and how they relate.
+
+    Only counts and percentages are returned. overlap_% is the share of the smaller set of distinct
+    values that also appears in the other table.
+    """
+    loaded = _loaded()
+    names = list(loaded)
+    rows = []
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            A, B = loaded[a], loaded[b]
+            ca = {str(c).strip().lower(): c for c in A.columns}
+            cb = {str(c).strip().lower(): c for c in B.columns}
+            for key in ca.keys() & cb.keys():
+                x, y = A[ca[key]].dropna(), B[cb[key]].dropna()
+                if x.empty or y.empty or x.dtype.kind in "fcM" or y.dtype.kind in "fcM":
+                    continue  # continuous numbers and dates are not keys
+                try:
+                    ux, uy = x.unique(), y.unique()
+                    if min(len(ux), len(uy)) < 2:
+                        continue
+                    shared = len(set(ux) & set(uy))
+                except TypeError:
+                    continue
+                overlap = 100.0 * shared / min(len(ux), len(uy))
+                if overlap < min_overlap:
+                    continue
+                one_x, one_y = len(ux) == len(x), len(uy) == len(y)
+                rel = "one-to-one" if one_x and one_y else "one-to-many" if one_x else "many-to-one" if one_y else "many-to-many"
+                rows.append({"left": a, "right": b, "column": str(ca[key]), "relation": rel,
+                             "left_distinct": nt._small(len(ux)), "right_distinct": nt._small(len(uy)), "overlap_%": round(overlap, 1)})
+    out = pd.DataFrame(rows, columns=["left", "right", "column", "relation", "left_distinct", "right_distinct", "overlap_%"])
+    out = out.sort_values("overlap_%", ascending=False).head(80).reset_index(drop=True)
+    nt.SAFE_IDS.add(id(out))
+    return out
+
+
+nt.tables = tables
+nt.links = links
 
 
 # ---------------------------------------------------------------- main loop
@@ -281,7 +416,11 @@ def handle(req: dict):
     if cmd == "exec":
         return run_code(req["code"])
     if cmd == "load":
-        return {"ok": True, "profile": load(req["path"], req.get("name"))}
+        return {"ok": True, "profile": load(req["path"], req.get("name"), req.get("sheet"))}
+    if cmd == "load_folder":
+        return {"ok": True, **load_folder(req["path"])}
+    if cmd == "folders":
+        return {"ok": True, "folders": list(FOLDERS.values())}
     if cmd == "profile":
         return {"ok": True, "profile": profile(req["name"])}
     if cmd == "configure":

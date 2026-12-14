@@ -2,7 +2,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeThem
 import { randomUUID } from 'crypto'
 import { writeFileSync } from 'fs'
 import { join } from 'path'
-import type { AgentEvent, Cell, ConnectorConfig, ConnectorId, ProviderConfig, Session, Settings } from '../shared/types'
+import { effectiveLocality } from '../shared/catalog'
+import type { AgentEvent, AgentScope, Cell, ConnectorConfig, ConnectorId, ConnectRequest, ProbeRequest, ProviderConfig, Session, Settings } from '../shared/types'
 import { audit, auditFolder, readAudit } from './audit'
 import { kernel } from './kernel'
 import { cancelRun, runAgent } from './orchestrator'
@@ -11,6 +12,7 @@ import { checkDevice, installPackages } from './setup'
 import { deleteSession, getSession, listSessions, patchSession, saveSession, searchSessions } from './sessions'
 import { testProvider } from './providers/clients'
 import { detectProviders, envKeyFor, listModels } from './providers/detect'
+import { connect, probe, refreshModels, selectModel, setAllModels, setModelEnabled, updateKey } from './providers/manage'
 import { getKey, hasKey, loadSettings, saveSettings, setKey, updateSettings } from './store'
 
 let win: BrowserWindow | null = null
@@ -75,6 +77,13 @@ ipcMain.handle('settings:update', (_e, patch: Partial<Settings>) => {
   return withKeyFlag(s)
 })
 ipcMain.handle('providers:detect', () => detectProviders())
+ipcMain.handle('providers:probe', (_e, req: ProbeRequest) => probe(req))
+ipcMain.handle('providers:connect', async (_e, req: ConnectRequest) => withKeyFlag(await connect(req)))
+ipcMain.handle('providers:select', (_e, id: string, model: string) => withKeyFlag(selectModel(id, model)))
+ipcMain.handle('providers:setModel', (_e, id: string, model: string, enabled: boolean) => withKeyFlag(setModelEnabled(id, model, enabled)))
+ipcMain.handle('providers:setAllModels', (_e, id: string, enabled: boolean) => withKeyFlag(setAllModels(id, enabled)))
+ipcMain.handle('providers:refreshModels', async (_e, id: string) => withKeyFlag(await refreshModels(id)))
+ipcMain.handle('providers:updateKey', async (_e, id: string, key: string) => withKeyFlag(await updateKey(id, key)))
 ipcMain.handle('providers:save', (_e, cfg: ProviderConfig, key?: string | null) => {
   const s = loadSettings()
   const p = { ...cfg, id: cfg.id || randomUUID() }
@@ -97,7 +106,7 @@ ipcMain.handle('providers:test', async (_e, id: string) => {
   const s = loadSettings()
   const p = s.providers.find((x) => x.id === id)
   if (!p) throw new Error('Provider not found')
-  if (s.privacyMode === 'strict' && p.locality === 'cloud') {
+  if (s.privacyMode === 'strict' && effectiveLocality(p, p.model) === 'cloud') {
     return withKeyFlag(s) // strict mode: do not contact cloud providers at all
   }
   audit({ kind: 'llm-request', provider: p.name, locality: p.locality, detail: 'Format test (fixed prompt, no data)' })
@@ -161,8 +170,21 @@ ipcMain.handle('data:open', async () => {
   }
   return out
 })
-ipcMain.handle('data:load', async (_e, path: string, name?: string) => {
-  const prof = await kernel.load(path, name)
+ipcMain.handle('data:openFolder', async () => {
+  const r = await dialog.showOpenDialog(win!, { title: 'Open a folder of tables', properties: ['openDirectory'] })
+  if (r.canceled || !r.filePaths[0]) return null
+  const res = await kernel.loadFolder(r.filePaths[0])
+  audit({ kind: 'dataset-load', detail: { folder: res.folder, tables: res.tables.length, skipped: res.skipped.length } })
+  return res
+})
+ipcMain.handle('data:loadFolder', async (_e, path: string) => {
+  const res = await kernel.loadFolder(path)
+  audit({ kind: 'dataset-load', detail: { folder: res.folder, tables: res.tables.length, skipped: res.skipped.length } })
+  return res
+})
+ipcMain.handle('data:folders', () => kernel.folders())
+ipcMain.handle('data:load', async (_e, path: string, name?: string, sheet?: string) => {
+  const prof = await kernel.load(path, name, sheet)
   audit({ kind: 'dataset-load', detail: { file: path, rows: prof.rows, cols: prof.cols } })
   return prof
 })
@@ -172,11 +194,11 @@ ipcMain.handle('data:sample', async () => {
 })
 
 // ---------------- agent
-ipcMain.handle('agent:run', async (e, sessionId: string, question: string) => {
+ipcMain.handle('agent:run', async (e, sessionId: string, question: string, scope?: AgentScope) => {
   const emit = (event: AgentEvent): void => {
     if (!e.sender.isDestroyed()) e.sender.send('agent:event', { sessionId, event })
   }
-  await runAgent(sessionId, question, { emit })
+  await runAgent(sessionId, question, scope, { emit })
 })
 ipcMain.handle('agent:cancel', (_e, sessionId: string) => cancelRun(sessionId))
 

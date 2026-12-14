@@ -45,3 +45,4 @@ export const IZoomIn = (p: P): JSX.Element => <S {...p}><circle cx="11" cy="11" 
 export const IZoomOut = (p: P): JSX.Element => <S {...p}><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5M8 11h6" /></S>
 export const IExpand = (p: P): JSX.Element => <S {...p}><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></S>
 export const ICopy = (p: P): JSX.Element => <S {...p}><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a1 1 0 0 1 1-1h9" /></S>
+export const IMore = (p: P): JSX.Element => <S {...p}><circle cx="5" cy="12" r="1.3" fill="currentColor" /><circle cx="12" cy="12" r="1.3" fill="currentColor" /><circle cx="19" cy="12" r="1.3" fill="currentColor" /></S>
