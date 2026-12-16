@@ -37,6 +37,8 @@ export interface Api {
   loadTable(path: string, name?: string, sheet?: string): Promise<DatasetProfile>
   openFolder(): Promise<FolderLoadResult | null>
   loadFolder(path: string): Promise<FolderLoadResult>
+  setTextZoom(factor: number): void
+  closeData(target: { names?: string[]; folder?: string }): Promise<string[]>
   folders(): Promise<FolderInfo[]>
   listSessions(): Promise<SessionMeta[]>
   getSession(id: string): Promise<Session | null>

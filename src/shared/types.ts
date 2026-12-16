@@ -78,6 +78,10 @@ export interface Settings {
   providers: ProviderConfig[]
   maxAgentSteps: number
   theme: ThemePref
+  /** Appearance: ids from renderer/appearance.ts. Missing means the default. */
+  font?: string
+  codeFont?: string
+  textSize?: string
   connectors?: ConnectorsConfig
 }
 
@@ -161,6 +165,10 @@ export interface Cell {
   status: 'idle' | 'running' | 'done' | 'error'
   outputs: CellOutput[]
   durationMs?: number
+  /** 'text' cells hold notes (markdown) and are never run. Missing means code. */
+  kind?: 'code' | 'text'
+  /** The AI's code, kept the first time the user edits it, so it can be restored. */
+  originalSource?: string
 }
 
 export interface ChatItem {
@@ -197,7 +205,7 @@ export type AgentEvent =
 
 export interface AuditEntry {
   at: string
-  kind: 'llm-request' | 'llm-response' | 'blocked' | 'kernel-exec' | 'dataset-load' | 'export' | 'install'
+  kind: 'llm-request' | 'llm-response' | 'blocked' | 'kernel-exec' | 'dataset-load' | 'dataset-close' | 'export' | 'install'
   provider?: string
   locality?: Locality
   detail: unknown

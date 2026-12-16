@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ColumnProfile, DatasetProfile, FolderInfo } from '@shared/types'
 import { IFolder } from '../components/Icons'
+import { CloseButton } from '../components/CloseButton'
 import { baseName, folderGroups } from '../scope'
 
 const fmt = (x?: number | null): string =>
@@ -31,10 +32,11 @@ interface Props {
   folders: FolderInfo[]
   onOpen: (sample?: boolean) => void
   onOpenFolder: () => void
+  onClose: (target: { names?: string[]; folder?: string }, label: string) => void
   loading: string | null
 }
 
-export function DataView({ datasets, folders, onOpen, onOpenFolder, loading }: Props): JSX.Element {
+export function DataView({ datasets, folders, onOpen, onOpenFolder, onClose, loading }: Props): JSX.Element {
   const [sel, setSel] = useState(0)
   const d = datasets[Math.min(sel, datasets.length - 1)]
   const groups = folderGroups(datasets, folders)
@@ -73,6 +75,8 @@ export function DataView({ datasets, folders, onOpen, onOpenFolder, loading }: P
               <span className="muted small">
                 {g.tables.length} table{g.tables.length === 1 ? '' : 's'} · {g.tables.reduce((n, t) => n + t.rows, 0).toLocaleString()} rows
               </span>
+              <span className="grow" />
+              <CloseButton title="Close this folder (the files are not changed)" label="Close folder" onClose={() => onClose({ folder: g.folder }, `folder ${g.name}`)} />
               <span className="muted small path">{g.folder}</span>
             </div>
             {(skipped.length > 0 || ignored.length > 0 || g.info?.limitHit) && (
@@ -136,9 +140,12 @@ export function DataView({ datasets, folders, onOpen, onOpenFolder, loading }: P
               <b>Data quality:</b> {d.warnings.join(' · ')}
             </div>
           )}
-          <div className="muted small path">
-            {d.folder && d.file ? `${baseName(d.folder)} › ${d.file}` : d.path}
-            {d.sheet ? ` [${d.sheet}]` : ''}
+          <div className="muted small path path-row">
+            <span>
+              {d.folder && d.file ? `${baseName(d.folder)} › ${d.file}` : d.path}
+              {d.sheet ? ` [${d.sheet}]` : ''}
+            </span>
+            <CloseButton title="Close this table (the file is not changed)" label="Close table" onClose={() => onClose({ names: [d.name] }, d.name)} />
           </div>
           <div className="col-grid">
             {d.columns.map((c) => (

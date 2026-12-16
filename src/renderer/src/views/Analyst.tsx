@@ -1,8 +1,8 @@
-import { Dispatch, SetStateAction, useEffect, useMemo, useRef, useState } from 'react'
+import { Dispatch, SetStateAction, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Cell, ChatItem, DatasetProfile, FolderInfo, Settings } from '@shared/types'
 import { uid } from '../api'
 import { folderGroups, folderKey, resolveScope, singleTables, type Scope } from '../scope'
-import { CellView } from '../components/CellView'
+import { Notebook } from '../components/Notebook'
 import { ConnectorMenu } from '../components/ConnectorMenu'
 import { ModelPicker } from '../components/ModelPicker'
 import { DataPicker } from '../components/DataPicker'
@@ -25,7 +25,7 @@ interface Props {
   items: ChatItem[]
   status: string | null
   onAsk: (q: string) => void
-  onRunCell: (id: string, source: string) => void
+  onRunCell: (id: string, source: string) => Promise<boolean>
   onOpenData: (sample?: boolean) => void
   onOpenFolder: () => void
   folders: FolderInfo[]
@@ -121,12 +121,35 @@ export function Analyst(p: Props): JSX.Element {
   const flows = useMemo(() => workflows(scope), [scope])
   const cellIndex = useMemo(() => new Map(p.cells.map((c, i) => [c.id, i])), [p.cells])
 
-  // Follow the conversation while the user is near the bottom.
-  useEffect(() => {
+  // Open at the latest message, and keep following the end while the user is there. Charts and tables
+  // change the page height after they load, so the view follows the content's size, not only new messages.
+  const pinned = useRef(true)
+  const hasItems = useRef(p.items.length > 0)
+  hasItems.current = p.items.length > 0
+  const toEnd = (): void => {
     const el = scroller.current
-    if (!p.items.length) return
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [p.items, p.cells, p.status])
+    // An empty chat shows the start screen from its top.
+    if (el && hasItems.current) el.scrollTop = el.scrollHeight
+  }
+  useLayoutEffect(() => {
+    pinned.current = true
+    toEnd()
+    const el = scroller.current
+    const content = el?.firstElementChild
+    if (!el || !content) return
+    const onScroll = (): void => {
+      pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    }
+    const ro = new ResizeObserver(() => {
+      if (pinned.current) toEnd()
+    })
+    ro.observe(content)
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      ro.disconnect()
+      el.removeEventListener('scroll', onScroll)
+    }
+  }, [])
 
   useEffect(() => {
     if (input.current) {
@@ -139,6 +162,7 @@ export function Analyst(p: Props): JSX.Element {
     const t = text.trim()
     if (!t || busy || !provider) return
     setQ('')
+    pinned.current = true // the user's own message and the answer to it come into view
     p.onAsk(t)
   }
 
@@ -295,7 +319,7 @@ export function Analyst(p: Props): JSX.Element {
                     }
                     case 'step': {
                       const c = p.cells.find((x) => x.id === it.cellId)
-                      return c ? <StepCard key={it.id} cell={c} index={cellIndex.get(c.id) ?? 0} /> : null
+                      return c ? <StepCard key={it.id} cell={c} index={cellIndex.get(c.id) ?? 0} onRun={(src) => p.onRunCell(c.id, src)} busy={busy} /> : null
                     }
                     case 'receipt':
                       return <ReceiptChip key={it.id} r={it.receipt!} />
@@ -368,44 +392,16 @@ export function Analyst(p: Props): JSX.Element {
         </div>
       </div>
 
-      <aside className={`nb-panel ${nbOpen ? 'open' : ''}`}>
-        <div className="nb-head">
-          <IBook size={15} />
-          <span className="nb-title">Notebook</span>
-          <span className="grow" />
-          <button className="icon-btn" title="Restart kernel (clears variables)" onClick={p.onRestartKernel}>
-            <IRefresh size={14} />
-          </button>
-          <button className="icon-btn" title="Export .ipynb (code only)" onClick={p.onExport} disabled={!p.cells.length}>
-            <IDownload size={14} />
-          </button>
-          <button className="icon-btn" title="Close" onClick={() => setNbOpen(false)}>
-            <IClose size={14} />
-          </button>
-        </div>
-        <div className="nb-body">
-          {p.cells.length === 0 && <div className="nb-empty">Every step the AI runs appears here as an editable cell. You can also write your own.</div>}
-          {p.cells.map((c, i) => (
-            <CellView
-              key={c.id}
-              cell={c}
-              index={i}
-              onRun={(src) => p.onRunCell(c.id, src)}
-              onDelete={() => p.setCells((cs) => cs.filter((x) => x.id !== c.id))}
-            />
-          ))}
-          <button
-            className="btn ghost add-cell"
-            onClick={() => {
-              const c: Cell = { id: uid(), source: '', origin: 'user', status: 'idle', outputs: [] }
-              p.setCells((cs) => [...cs, c])
-              setTimeout(() => document.querySelector<HTMLTextAreaElement>(`#cell-${c.id} textarea`)?.focus(), 40)
-            }}
-          >
-            <IPlus size={13} /> Code cell
-          </button>
-        </div>
-      </aside>
+      <Notebook
+        open={nbOpen}
+        cells={p.cells}
+        setCells={p.setCells}
+        onRunCell={p.onRunCell}
+        onRestartKernel={p.onRestartKernel}
+        onExport={p.onExport}
+        onClose={() => setNbOpen(false)}
+        busy={busy}
+      />
     </div>
   )
 }

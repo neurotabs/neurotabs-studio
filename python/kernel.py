@@ -191,6 +191,27 @@ def load(path: str, name: str | None = None, sheet: str | None = None):
     return profile(var)
 
 
+def close_data(names: list | None = None, folder: str | None = None) -> dict:
+    """Remove tables from memory (the files on disk are never touched). A folder closes all its tables."""
+    closed: list[str] = []
+    if folder is not None:
+        root = os.path.abspath(folder)
+        names = [k for k, m in DATASETS.items() if m.get("folder") == root]
+        FOLDERS.pop(root, None)
+    for k in names or []:
+        if k in DATASETS:
+            DATASETS.pop(k, None)
+            closed.append(k)
+        if isinstance(NS.get(k), pd.DataFrame):
+            NS.pop(k, None)
+        _PROFILE_CACHE.pop(k, None)
+    # Forget a folder once its last table is closed one by one.
+    for root in list(FOLDERS):
+        if not any(m.get("folder") == root for m in DATASETS.values()):
+            FOLDERS.pop(root, None)
+    return {"closed": closed}
+
+
 def load_folder(path: str) -> dict:
     """Read every table in a folder (and its subfolders). Reopening a folder reloads its tables."""
     root = os.path.abspath(path)
@@ -421,6 +442,8 @@ def handle(req: dict):
         return {"ok": True, **load_folder(req["path"])}
     if cmd == "folders":
         return {"ok": True, "folders": list(FOLDERS.values())}
+    if cmd == "close":
+        return {"ok": True, **close_data(req.get("names"), req.get("folder"))}
     if cmd == "profile":
         return {"ok": True, "profile": profile(req["name"])}
     if cmd == "configure":

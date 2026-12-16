@@ -7,7 +7,9 @@ import { Preloader } from './components/Preloader'
 import { PrivacyStatement } from './components/PrivacyStatement'
 import logo from './assets/logo.png'
 import { IChat, IChevron, IFolder, IGear, IPlus, ISpark, ITable, IUser } from './components/Icons'
+import { applyAppearance } from './appearance'
 import { OpenDataMenu } from './components/OpenDataMenu'
+import { CloseButton } from './components/CloseButton'
 import { baseName, defaultScopeKey, folderGroups, folderKey, resolveScope, scopeExists, singleTables, toAgentScope } from './scope'
 import { ConnectorsView } from './views/Connectors'
 import { Analyst } from './views/Analyst'
@@ -15,10 +17,11 @@ import { DataView } from './views/Data'
 import { LumiLab } from './views/LumiLab'
 import { Privacy } from './views/Privacy'
 import { Models } from './views/Models'
+import { AppearanceView } from './views/Appearance'
 import { Providers } from './views/Providers'
 import { SettingsView } from './views/Settings'
 
-type View = 'analyst' | 'data' | 'lumi' | 'connectors' | 'providers' | 'models' | 'privacy' | 'settings' | 'statement'
+type View = 'analyst' | 'data' | 'lumi' | 'connectors' | 'providers' | 'models' | 'appearance' | 'privacy' | 'settings' | 'statement'
 
 const NAV: { id: View; label: string; Icon: (p: { size?: number }) => JSX.Element; soon?: boolean }[] = [
   { id: 'analyst', label: 'Analyst', Icon: IChat },
@@ -27,7 +30,7 @@ const NAV: { id: View; label: string; Icon: (p: { size?: number }) => JSX.Elemen
 ]
 
 /** Pages reached from Settings (not in the sidebar). */
-const SETTINGS_PAGES: View[] = ['providers', 'models', 'privacy', 'connectors', 'statement']
+const SETTINGS_PAGES: View[] = ['providers', 'models', 'appearance', 'privacy', 'connectors', 'statement']
 
 function blankSession(): Session {
   const now = new Date().toISOString()
@@ -132,6 +135,11 @@ export default function App(): JSX.Element {
     return () => window.clearTimeout(t)
   }, [sessions])
 
+  // Appearance: fonts and text size.
+  useEffect(() => {
+    if (settings) applyAppearance(settings)
+  }, [settings?.font, settings?.codeFont, settings?.textSize]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Appearance: resolve 'system' with the OS setting and keep <html data-theme> in sync.
   useEffect(() => {
     const pref = settings?.theme ?? 'dark'
@@ -210,8 +218,9 @@ export default function App(): JSX.Element {
       turns: s.turns + 1,
       updatedAt: new Date().toISOString(),
       dataset: scope?.key ?? s.dataset,
-      tables: one?.path && !s.tables.some((x) => x.name === one.name) ? [...s.tables, { name: one.name, path: one.path, sheet: one.sheet ?? undefined }] : s.tables,
-      folders: scope?.group && !(s.folders ?? []).includes(scope.group.folder) ? [...(s.folders ?? []), scope.group.folder] : s.folders,
+      // A table that came from a folder is remembered through its folder, so reopening the analysis does not load it twice.
+      tables: one?.path && !one.folder && !s.tables.some((x) => x.name === one.name) ? [...s.tables, { name: one.name, path: one.path, sheet: one.sheet ?? undefined }] : s.tables,
+      folders: (scope?.group?.folder ?? one?.folder) && !(s.folders ?? []).includes((scope?.group?.folder ?? one?.folder) as string) ? [...(s.folders ?? []), (scope?.group?.folder ?? one?.folder) as string] : s.folders,
       items: [...s.items, { id: uid(), kind: 'user', text: q }]
     }))
     setRunning((r) => ({ ...r, [id]: 'Starting' }))
@@ -231,16 +240,19 @@ export default function App(): JSX.Element {
     [currentId, updateSession]
   )
 
-  const runCell = async (id: string, source: string): Promise<void> => {
+  const runCell = async (id: string, source: string): Promise<boolean> => {
     const sid = currentId
     const patch = (fn: (c: Cell) => Cell): void => updateSession(sid, (s) => ({ ...s, cells: s.cells.map((c) => (c.id === id ? fn(c) : c)) }))
-    patch((c) => ({ ...c, source, status: 'running', outputs: [] }))
+    // Keep the AI's version the first time the user changes it, so it can be restored.
+    patch((c) => ({ ...c, originalSource: c.originalSource ?? (c.origin === 'ai' && c.source !== source ? c.source : undefined), source, status: 'running', outputs: [] }))
     try {
       const r = await api.exec(source)
       patch((c) => ({ ...c, status: r.ok ? 'done' : 'error', outputs: r.outputs, durationMs: r.durationMs }))
       refreshDatasets()
+      return r.ok
     } catch (e) {
       patch((c) => ({ ...c, status: 'error', outputs: [{ type: 'error', ename: 'KernelError', evalue: errText(e), traceback: '' }] }))
+      return false
     }
   }
 
@@ -257,6 +269,24 @@ export default function App(): JSX.Element {
       )
     } catch (e) {
       notify(`Could not load: ${errText(e)}`)
+    }
+  }
+
+  /** Close tables or a folder in memory. The files on disk are not touched. */
+  const closeData = async (target: { names?: string[]; folder?: string }, label: string): Promise<void> => {
+    try {
+      const closed = await api.closeData(target)
+      // Forget it in this analysis too, so reopening the analysis later does not bring it back.
+      const gone = new Set(closed)
+      updateSession(currentId, (s) => ({
+        ...s,
+        tables: s.tables.filter((t) => !gone.has(t.name)),
+        folders: target.folder ? (s.folders ?? []).filter((f) => f !== target.folder) : s.folders
+      }))
+      await refreshDatasets()
+      notify(`Closed ${label}. The file${closed.length === 1 ? ' is' : 's are'} not changed; open ${closed.length === 1 ? 'it' : 'them'} again any time.`)
+    } catch (e) {
+      notify(`Could not close ${label}: ${errText(e)}`)
     }
   }
 
@@ -459,6 +489,7 @@ export default function App(): JSX.Element {
                   <IFolder size={14} />
                   <span className="ds-name">{g.name}</span>
                   <span className="ds-dim">{g.tables.length} tables</span>
+                  <CloseButton title="Close this folder" onClose={() => closeData({ folder: g.folder }, `folder ${g.name}`)} />
                 </button>
                 {open &&
                   g.tables.map((d) => (
@@ -475,6 +506,7 @@ export default function App(): JSX.Element {
                       <span className="ds-dim">
                         {d.rows.toLocaleString()} × {d.cols}
                       </span>
+                      <CloseButton title="Close this table" onClose={() => closeData({ names: [d.name] }, d.name)} />
                     </button>
                   ))}
               </div>
@@ -494,6 +526,7 @@ export default function App(): JSX.Element {
               <span className="ds-dim">
                 {d.rows.toLocaleString()} × {d.cols}
               </span>
+              <CloseButton title="Close this table" onClose={() => closeData({ names: [d.name] }, d.name)} />
             </button>
           ))}
         </div>
@@ -561,7 +594,7 @@ export default function App(): JSX.Element {
               }
               onExport={async () => {
                 const f = await api.exportNotebook(current.cells)
-                if (f) notify(`Saved ${f} (code only, no patient data)`)
+                if (f) notify(`Saved ${f}. It holds your code and notes only: no results and none of your data.`)
               }}
               goProviders={() => setView('providers')}
               goModels={() => setView('models')}
@@ -570,7 +603,7 @@ export default function App(): JSX.Element {
               goConnectors={() => setView('connectors')}
             />
           )}
-          {view === 'data' && <DataView datasets={datasets} folders={folders} onOpen={openData} onOpenFolder={openFolder} loading={loadingData} />}
+          {view === 'data' && <DataView datasets={datasets} folders={folders} onOpen={openData} onOpenFolder={openFolder} onClose={closeData} loading={loadingData} />}
           {view === 'lumi' && <LumiLab datasets={datasets} />}
           {view === 'connectors' && <ConnectorsView />}
           {view === 'statement' && (
@@ -584,9 +617,10 @@ export default function App(): JSX.Element {
             </div>
           )}
           {view === 'settings' && settings && (
-            <SettingsView settings={settings} setSettings={setSettings} goProviders={() => setView('providers')} goModels={() => setView('models')} goPrivacy={() => setView('privacy')} goStatement={() => setView('statement')} goConnectors={() => setView('connectors')} />
+            <SettingsView settings={settings} setSettings={setSettings} goProviders={() => setView('providers')} goModels={() => setView('models')} goAppearance={() => setView('appearance')} goPrivacy={() => setView('privacy')} goStatement={() => setView('statement')} goConnectors={() => setView('connectors')} />
           )}
           {view === 'providers' && settings && <Providers settings={settings} setSettings={setSettings} go={setView} notify={notify} />}
+          {view === 'appearance' && settings && <AppearanceView settings={settings} setSettings={setSettings} />}
           {view === 'models' && settings && <Models settings={settings} setSettings={setSettings} go={setView} notify={notify} />}
           {view === 'privacy' && settings && (
             <Privacy

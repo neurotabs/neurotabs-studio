@@ -103,6 +103,13 @@ class Kernel {
     return result as FolderLoadResult
   }
 
+  /** Close tables (or a whole folder) in memory. Files on disk are not touched. */
+  async close(target: { names?: string[]; folder?: string }): Promise<string[]> {
+    const r = await this.request({ cmd: 'close', ...target })
+    if (!r.ok) throw new Error(r.error)
+    return r.closed
+  }
+
   async folders(): Promise<FolderInfo[]> {
     const r = await this.request({ cmd: 'folders' })
     if (!r.ok) throw new Error(r.error)

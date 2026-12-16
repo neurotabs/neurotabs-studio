@@ -111,7 +111,7 @@ export function PrivacyStatement(): JSX.Element {
           protection and are never written in plain text.
         </li>
         <li>
-          <b>Notebook exports</b> contain code only, never outputs or patient data.
+          <b>Notebook exports</b> contain your code and notes only, never the results or your data.
         </li>
       </ul>
 
@@ -144,7 +144,7 @@ export function PrivacyStatement(): JSX.Element {
       <h3>8. Teams and accounts</h3>
       <p>
         Sign-in and Teams are not available yet. Before they are released, this statement will be updated to describe exactly
-        what is shared with a team, and patient data will remain on each member's computer.
+        what is shared with a team, and your data will remain on each member's computer.
       </p>
 
       <h3>9. Changes and contact</h3>

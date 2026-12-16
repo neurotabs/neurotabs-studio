@@ -14,12 +14,13 @@ interface Props {
   setSettings: (s: SettingsT) => void
   goProviders: () => void
   goModels: () => void
+  goAppearance: () => void
   goPrivacy: () => void
   goStatement: () => void
   goConnectors: () => void
 }
 
-export function SettingsView({ settings, setSettings, goProviders, goModels, goPrivacy, goStatement, goConnectors }: Props): JSX.Element {
+export function SettingsView({ settings, setSettings, goProviders, goModels, goAppearance, goPrivacy, goStatement, goConnectors }: Props): JSX.Element {
   const theme = settings.theme ?? 'dark'
   return (
     <div className="page">
@@ -56,7 +57,7 @@ export function SettingsView({ settings, setSettings, goProviders, goModels, goP
           </div>
           <div className="muted small">
             Sign in to create a team for your lab or hospital unit: share analyses and Table 1s, reuse model settings, and set one
-            privacy policy for everyone. Patient data will still stay on each member's computer; only what you choose to share is
+            privacy policy for everyone. Your data will still stay on each member's computer; only what you choose to share is
             shared.
           </div>
           <div className="team-feats">
@@ -94,6 +95,16 @@ export function SettingsView({ settings, setSettings, goProviders, goModels, goP
         ))}
       </div>
       <p className="muted small">System follows your Windows light or dark setting.</p>
+
+      <div className="set-links appearance-link">
+        <button className="set-link" onClick={goAppearance}>
+          <ISpark size={16} />
+          <span className="grow">
+            <b>Fonts and text size</b>
+            <span className="muted small"> Choose the font, the code font and how large text appears</span>
+          </span>
+        </button>
+      </div>
 
       <h2>Models, connectors & privacy</h2>
       <div className="set-links">

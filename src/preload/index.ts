@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, IpcRendererEvent, webFrame } from 'electron'
 import type { SessionEvent } from '../shared/types'
 
 const invoke = ipcRenderer.invoke.bind(ipcRenderer)
@@ -45,6 +45,9 @@ const api = {
   loadTable: (path: string, name?: string, sheet?: string) => invoke('data:load', path, name, sheet),
   openFolder: () => invoke('data:openFolder'),
   loadFolder: (path: string) => invoke('data:loadFolder', path),
+  /** Scale the whole interface (text included), 1 = normal. */
+  setTextZoom: (factor: number): void => webFrame.setZoomFactor(factor),
+  closeData: (target: { names?: string[]; folder?: string }) => invoke('data:close', target),
   folders: () => invoke('data:folders'),
 
   listSessions: () => invoke('sessions:list'),

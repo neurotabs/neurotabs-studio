@@ -183,6 +183,11 @@ ipcMain.handle('data:loadFolder', async (_e, path: string) => {
   return res
 })
 ipcMain.handle('data:folders', () => kernel.folders())
+ipcMain.handle('data:close', async (_e, target: { names?: string[]; folder?: string }) => {
+  const closed = await kernel.close(target)
+  audit({ kind: 'dataset-close', detail: { tables: closed, folder: target.folder } })
+  return closed
+})
 ipcMain.handle('data:load', async (_e, path: string, name?: string, sheet?: string) => {
   const prof = await kernel.load(path, name, sheet)
   audit({ kind: 'dataset-load', detail: { file: path, rows: prof.rows, cols: prof.cols } })
@@ -235,15 +240,19 @@ ipcMain.handle('notebook:export', async (_e, cells: Cell[]) => {
       {
         cell_type: 'markdown',
         metadata: {},
-        source: ['# NeuroTabs Studio analysis\n', '\n', 'Exported code only; outputs (which may contain patient data) are not included. Re-run to reproduce.']
+        source: ['# NeuroTabs Studio analysis\n', '\n', 'Exported code and notes only. Results, which may contain your data, are not included. Re-run to reproduce.']
       },
-      ...cells.map((c) => ({
-        cell_type: 'code',
-        metadata: { neurotabs_origin: c.origin },
-        execution_count: null,
-        outputs: [],
-        source: c.source.split(/(?<=\n)/)
-      }))
+      ...cells.map((c) =>
+        c.kind === 'text'
+          ? { cell_type: 'markdown', metadata: {}, source: c.source.split(/(?<=\n)/) }
+          : {
+              cell_type: 'code',
+              metadata: { neurotabs_origin: c.origin },
+              execution_count: null,
+              outputs: [],
+              source: c.source.split(/(?<=\n)/)
+            }
+      )
     ]
   }
   writeFileSync(r.filePath, JSON.stringify(nb, null, 1), 'utf-8')
